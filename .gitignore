@@ -1,0 +1,28 @@
+# Secrets: never commit
+.env
+.env.*
+!.env.example
+token.json
+credentials*.json
+client_secret*.json
+service_account*.json
+*.pem
+
+# Run output (can contain contact data)
+data/runs/*
+!data/runs/.gitkeep
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

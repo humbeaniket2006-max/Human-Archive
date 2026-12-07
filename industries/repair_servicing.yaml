@@ -1,0 +1,135 @@
+# Industry config. To run a new industry, copy this file and change the values.
+# Nothing industry-specific lives in the code.
+
+industry: Repair and Servicing
+slug: repair_servicing
+
+# Each sub-type becomes one or more Google Maps text searches per city.
+# tasks: hands-on work Human Archive could record (used in the sheet and in messages).
+sub_types:
+  - name: mobile and electronics repair
+    queries: ["mobile repair service centre", "smartphone repair chain", "laptop repair service centre"]
+    tasks: ["replacing phone screens and batteries", "micro-soldering board components", "laptop disassembly and part swaps"]
+  - name: refurbisher
+    queries: ["refurbished mobile store", "laptop refurbishing company"]
+    tasks: ["grading and testing used devices", "replacing housings and screens", "cleaning and reassembly"]
+  - name: appliance service
+    queries: ["AC repair service centre", "washing machine repair service centre", "authorised appliance service centre"]
+    tasks: ["AC gas refilling and coil cleaning", "washing machine motor and drum repair", "fridge compressor diagnosis"]
+  - name: two-wheeler and EV service
+    queries: ["electric scooter service centre", "two wheeler service centre", "bike service centre"]
+    tasks: ["brake and chain servicing", "EV battery and motor diagnostics", "engine oil change and tuning"]
+  - name: laundry and dry cleaning plant
+    queries: ["laundry and dry cleaning store", "dry cleaning plant"]
+    tasks: ["stain treatment by hand", "steam pressing and folding", "machine loading and sorting garments"]
+  - name: shoe and watch repair
+    queries: ["shoe repair shop", "watch repair service centre"]
+    tasks: ["sole stitching and gluing", "watch battery and strap replacement", "movement cleaning"]
+
+# Cities: name, location bias centre and radius in metres.
+cities:
+  delhi_ncr:
+    label: Delhi NCR
+    areas:
+      - {name: Gurgaon,   lat: 28.4595, lng: 77.0266, radius_m: 15000}
+      - {name: Delhi,     lat: 28.6315, lng: 77.2167, radius_m: 20000}
+      - {name: Noida,     lat: 28.5355, lng: 77.3910, radius_m: 15000}
+      - {name: Faridabad, lat: 28.4089, lng: 77.3178, radius_m: 12000}
+      - {name: Ghaziabad, lat: 28.6692, lng: 77.4538, radius_m: 12000}
+  hyderabad:
+    label: Hyderabad
+    areas:
+      - {name: Hyderabad,     lat: 17.3850, lng: 78.4867, radius_m: 20000}
+      - {name: Secunderabad,  lat: 17.4399, lng: 78.4983, radius_m: 10000}
+
+# Point used for the deployment-density score (closer = one crew covers more sites a day).
+# Human Archive's Gurgaon base exact address is not public; Gurgaon centre is used.
+ops_base: {name: Gurgaon centre, lat: 28.4595, lng: 77.0266}
+
+# Never target. Gig platforms and companies that already declined (public reporting).
+exclude_names: ["urban company", "urbanclap", "pronto", "snabbit"]
+
+# Decision-maker titles, best first. Owner-operated sites decide fastest.
+decision_maker_titles:
+  - Owner
+  - Franchise Owner
+  - Dealer Principal
+  - Founder
+  - Director
+  - Service Head
+  - Operations Head
+  - Centre Manager
+
+# Rough hands-on workers per site, used only when nothing better is found. Always flagged as an estimate.
+workers_per_site_default:
+  mobile and electronics repair: 4
+  refurbisher: 15
+  appliance service: 8
+  two-wheeler and EV service: 8
+  laundry and dry cleaning plant: 6
+  shoe and watch repair: 2
+
+# Scoring weights (sum does not need to be 1; scores are normalised).
+weights:
+  scale: 3          # number of sites and estimated workers
+  skill: 2          # how skilled the hands-on work is for the sub-type
+  decision_speed: 3 # owner-operated or franchise beats corporate
+  density: 1        # distance to ops_base
+  evidence: 1       # reviews count as a proxy for an active, real business
+
+skill_by_sub_type:
+  mobile and electronics repair: 1.0
+  refurbisher: 0.9
+  appliance service: 0.8
+  two-wheeler and EV service: 0.8
+  shoe and watch repair: 0.6
+  laundry and dry cleaning plant: 0.5
+
+# Discovery limits
+discovery:
+  max_pages_per_query: 3   # Places Text Search returns max 20 per page, 60 per query
+  min_reviews: 10          # filters out dead or fake listings
+  keep_top: 120            # companies kept for enrichment before cutting to 50
+
+# Brand websites that independently owned authorised centres list as their own.
+# Listings on these domains are split per phone number (one operator each), not merged into one company.
+operator_domains:
+  - ather.energy
+  - samsung.com
+  - apple.com
+  - mi.com
+  - oneplus.in
+  - vivo.com
+  - oppo.com
+  - lg.com
+  - whirlpoolindia.com
+  - daikinindia.com
+  - voltas.com
+  - bluestarindia.com
+  - heromotocorp.com
+  - tvsmotor.com
+  - bajajauto.com
+  - hondamotorcycle.co.in
+
+# Phase 01: research and verification
+# Search runs in code (Tavily if TAVILY_API_KEY is set, else DuckDuckGo). The model only reads the results.
+# Model: any OpenAI-compatible API. LLM_BASE_URL / LLM_MODEL / LLM_API_KEY env vars override these.
+llm:
+  base_url: https://api.groq.com/openai/v1   # Groq free tier (open models)
+  model: llama-3.3-70b-versatile
+  json_mode: true
+  search_provider: null        # null = auto (tavily if key set, else duckduckgo)
+  # Searches per company. {name}, {city}, {area} are filled in.
+  search_queries:
+    - '"{name}" {city} owner OR founder OR director'
+    - '"{name}" {area} linkedin'
+    - '"{name}" {city}'
+  max_searches: 3
+  concurrency: 2               # free tiers rate-limit; keep this low
+  enrich_top: 80               # how many top-ranked companies to research
+  # Cost in run_log.json (USD). Free tiers cost 0; set real prices if you switch to a paid model.
+  price_in_per_mtok: 0
+  price_out_per_mtok: 0
+  price_per_1k_searches: 0
+
+final_count: 50

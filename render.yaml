@@ -1,0 +1,54 @@
+# Render Blueprint: one web service on the free plan.
+# Deploy: Render dashboard > New > Blueprint > pick this repo. Fill the secrets it asks for (sync: false).
+#
+# Free plan limits to know:
+# - The service sleeps after 15 minutes without HTTP traffic; a running job stops if it sleeps.
+#   Use --max-queries / --top for runs on Render, or run the full pipeline locally.
+# - The disk is wiped on every deploy and restart: download final.csv / run_log.json after a run,
+#   or push results to the Google Sheet (SHEET_ID).
+# - Cron jobs and background workers are paid on Render, so follow-ups are triggered through the web service.
+services:
+  - type: web
+    name: ha-bd-agent
+    runtime: python
+    plan: free
+    region: singapore
+    branch: main
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn agent.web:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.4
+      - key: ADMIN_TOKEN
+        generateValue: true
+      - key: GOOGLE_PLACES_API_KEY
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: LLM_MODEL
+        value: llama-3.3-70b-versatile
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: SHEET_ID
+        sync: false
+      # Upload the service account key as a Secret File named service_account.json
+      - key: GOOGLE_SERVICE_ACCOUNT_JSON
+        value: /etc/secrets/service_account.json
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false
+      - key: BREVO_SENDER_NAME
+        sync: false
+      - key: REPLY_TO_EMAIL
+        sync: false
+      - key: UNIPILE_API_KEY
+        sync: false
+      - key: UNIPILE_DSN
+        sync: false
+      - key: UNIPILE_ACCOUNT_ID
+        sync: false

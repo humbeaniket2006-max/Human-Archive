@@ -1,0 +1,10 @@
+[project]
+name = "ha-bd-agent"
+version = "0.2.0"
+description = "Find, rank, verify and contact businesses for Human Archive on-site recording visits."
+readme = "README.md"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
