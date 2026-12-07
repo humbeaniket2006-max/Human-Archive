@@ -17,7 +17,7 @@ import yaml
 
 from . import output
 from .discover import PlacesClient, discover
-from .score import rank, score_company
+from .score import add_brand_note, rank, rank_key, score_company
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -66,7 +66,10 @@ def cmd_discover(args) -> None:
 
     for c in companies:
         score_company(c, cfg)
-    ranked = rank(companies, keep=cfg.get("discovery", {}).get("keep_top", 120))
+        add_brand_note(c)
+    disc = cfg.get("discovery", {})
+    ranked = rank(companies, keep=disc.get("keep_top", 120), quota=disc.get("per_sub_type_quota", 0),
+                  sub_types=[st["name"] for st in cfg["sub_types"]])
 
     output.save_json(ranked, run_dir / "discovered.json")
     output.save_csv(ranked, run_dir / "discovered.csv")
@@ -96,7 +99,7 @@ def cmd_enrich(args) -> None:
 
     # Final list: drop excluded; a verified person moves a company up (it can be contacted today).
     keep = [c for c in researched if c.status != "excluded"]
-    keep.sort(key=lambda c: c.score + (8 if c.status == "verified" else 0), reverse=True)
+    keep.sort(key=lambda c: rank_key(c, 8 if c.status == "verified" else 0), reverse=True)
     final = keep[: cfg.get("final_count", 50)]
     n = len(final)
     for i, c in enumerate(final):

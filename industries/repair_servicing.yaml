@@ -47,7 +47,13 @@ cities:
 ops_base: {name: Gurgaon centre, lat: 28.4595, lng: 77.0266}
 
 # Never target. Gig platforms and companies that already declined (public reporting).
-exclude_names: ["urban company", "urbanclap", "pronto", "snabbit"]
+exclude_names: ["urban company", "urbanclap", "pronto", "snabbit",
+                "training", "institute", "academy", "doorstep", "online service", "cyber cafe", "shoppe"]
+
+# Listings named like a brand service centre ("Oppo Service Center") rank below independent shops and are
+# marked "brand-named, authorisation unverified", unless a site is on an operator_domains website.
+brand_service_names: ["Apple", "Motorola", "OnePlus", "One Plus", "Oppo", "Pixel", "Tecno",
+                      "Samsung", "Vivo", "Realme", "Xiaomi", "Redmi", "Mi"]
 
 # Decision-maker titles, best first. Owner-operated sites decide fastest.
 decision_maker_titles:
@@ -90,6 +96,7 @@ discovery:
   max_pages_per_query: 3   # Places Text Search returns max 20 per page, 60 per query
   min_reviews: 10          # filters out dead or fake listings
   keep_top: 120            # companies kept for enrichment before cutting to 50
+  per_sub_type_quota: 20   # top N of each sub-type first, then fill by score
 
 # Brand websites that independently owned authorised centres list as their own.
 # Listings on these domains are split per phone number (one operator each), not merged into one company.

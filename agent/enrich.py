@@ -11,7 +11,7 @@ from .discover import domain_of
 from .fetch import fetch, fetch_site
 from .llm import LLM, parse_json
 from .schema import Company, Sourced
-from .score import OWNERSHIP_SPEED, score_company
+from .score import OWNERSHIP_SPEED, add_brand_note, score_company
 from .search import SearchConfigError, Searcher, SearchFailed
 from .verify import check_person, emails_on_pages, pick_email
 
@@ -284,6 +284,7 @@ def apply(c: Company, r: dict, cfg: dict) -> None:
     if b and retrieved(facts.get("branches_source")):
         c.score_parts["branches_stated"] = b
 
+    add_brand_note(c)
     c.why = why_line(c)
     c.first_channel = channel(c)
 
@@ -292,7 +293,8 @@ def why_line(c: Company) -> str:
     sp = c.score_parts
     bits = []
     b = sp.get("branches_stated")
-    bits.append(f"{b} branches stated" if b else f"{c.n_sites} site(s) on Maps")
+    n = b or c.n_sites
+    bits.append(f"{n} {'branch' if n == 1 else 'branches'} stated" if b else f"{n} {'site' if n == 1 else 'sites'} on Maps")
     bits.append(f"~{c.workers.value} hands-on staff ({'sourced' if c.workers.method != 'estimate' else 'estimate'})")
     own = sp.get("ownership", "unknown")
     if own != "unknown":

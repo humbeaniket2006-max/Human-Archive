@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import math
+import re
 
-from .discover import haversine_km
+from .discover import domain_of, haversine_km
 from .schema import Company, Sourced
 
 # Filled in Phase 01 from enrichment (company website, listings). Unknown until then.
@@ -26,6 +27,37 @@ def estimate_workers(c: Company, cfg: dict) -> Sourced:
                    f"{per_site} per site x {c.n_sites} site(s) found on Google Maps")
 
 
+BRAND_NOTE = "brand-named, authorisation unverified"
+INSTAGRAM_ONLY_FACTOR = 0.85
+
+
+def websites(c: Company) -> set[str]:
+    return {domain_of(u) for u in [c.website.value or ""] + [s.website for s in c.sites] if u}
+
+
+def brand_named_unverified(c: Company, cfg: dict) -> bool:
+    """Name imitates a brand service centre ("Oppo Service Center") and no site is on an authorised operator domain."""
+    brands = cfg.get("brand_service_names", [])
+    if not brands:
+        return False
+    pat = r"\b(" + "|".join(re.escape(b) for b in brands) + r")\b.*\bservice\s*cent(re|er)\b"
+    names = [c.name.value or ""] + [s.name for s in c.sites]
+    if not any(re.search(pat, n, re.I) for n in names):
+        return False
+    operators = {d.lower() for d in cfg.get("operator_domains", [])}
+    return not any(d in operators or any(d.endswith("." + o) for o in operators) for d in websites(c))
+
+
+def instagram_only(c: Company) -> bool:
+    w = websites(c)
+    return bool(w) and w <= {"instagram.com"}
+
+
+def add_brand_note(c: Company) -> None:
+    if c.score_parts.get("brand_named_unverified") and BRAND_NOTE not in (c.status_reason or ""):
+        c.status_reason = f"{BRAND_NOTE}; {c.status_reason}" if c.status_reason else BRAND_NOTE
+
+
 def score_company(c: Company, cfg: dict, ownership: str = "unknown") -> None:
     w = cfg["weights"]
     base = cfg["ops_base"]
@@ -41,12 +73,33 @@ def score_company(c: Company, cfg: dict, ownership: str = "unknown") -> None:
 
     parts = {"scale": scale, "skill": skill, "decision_speed": speed, "density": density, "evidence": evidence}
     total_w = sum(w.values())
-    c.score = round(100 * sum(parts[k] * w[k] for k in w) / total_w, 1)
-    c.score_parts = {k: round(v, 2) for k, v in parts.items()} | {"ownership": ownership, "nearest_km": round(min(dists), 1) if dists else None}
+    score = 100 * sum(parts[k] * w[k] for k in w) / total_w
+    insta = instagram_only(c)
+    if insta:  # no real website: weaker evidence the business is established
+        score *= INSTAGRAM_ONLY_FACTOR
+    c.score = round(score, 1)
+    c.score_parts = {k: round(v, 2) for k, v in parts.items()} | {
+        "ownership": ownership, "nearest_km": round(min(dists), 1) if dists else None,
+        "instagram_only": insta, "brand_named_unverified": brand_named_unverified(c, cfg)}
 
 
-def rank(companies: list[Company], keep: int | None = None) -> list[Company]:
-    ranked = sorted(companies, key=lambda c: c.score, reverse=True)[:keep]
+def rank_key(c: Company, bonus: float = 0.0):
+    """Brand-named listings without a verified authorisation never rank above independent shops."""
+    return (not c.score_parts.get("brand_named_unverified", False), c.score + bonus)
+
+
+def rank(companies: list[Company], keep: int | None = None, quota: int = 0, sub_types: list[str] | None = None) -> list[Company]:
+    """Sort by rank_key. With keep and quota: first the top `quota` of each sub-type, then fill by score."""
+    ordered = sorted(companies, key=rank_key, reverse=True)
+    if keep is not None and quota:
+        picked, seen = [], set()
+        for st in sub_types or sorted({c.sub_type for c in companies}):
+            for c in [c for c in ordered if c.sub_type == st][:quota]:
+                picked.append(c); seen.add(id(c))
+        picked += [c for c in ordered if id(c) not in seen][: max(0, keep - len(picked))]
+        ranked = sorted(picked[:keep], key=rank_key, reverse=True)
+    else:
+        ranked = ordered[:keep]
     n = len(ranked)
     for i, c in enumerate(ranked):
         c.priority = "High" if i < n * 0.3 else "Medium" if i < n * 0.7 else "Low"
