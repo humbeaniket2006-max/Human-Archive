@@ -119,6 +119,8 @@ def cmd_enrich(args) -> None:
         who = (c.contact.value or {}).get("name") or (c.contact.value or {}).get("title", "")
         print(f"  {i:>2}. {c.name.value}  [{c.status}]  {who}  score={c.score}")
     print(f"\nUsage: {stats}\nSaved final.csv in {run_dir}")
+    if stats.get("stopped"):  # partial output is saved above; exit non-zero and skip the Sheet push
+        raise SystemExit(f"\nRun stopped early: {stats['stopped']}\nFix the cause and rerun enrich: finished companies are cached.")
     if args.sheet_id or os.environ.get("SHEET_ID"):
         url = output.push_sheet(final, args.sheet_id or os.environ["SHEET_ID"], run_dir.name[:80] + "_final")
         print(f"Sheet updated: {url}")

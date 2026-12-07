@@ -41,7 +41,7 @@ class Searcher:
             except ImportError as e:
                 raise SearchConfigError("DuckDuckGo search needs the ddgs package: pip install -r requirements.txt") from e
         self.region = region
-        self.retries = retries
+        self.retries = max(1, int(retries))
         self._sleep = sleep
         self.calls = 0
         self.errors = 0
@@ -68,7 +68,8 @@ class Searcher:
     def _tavily(self, query: str, n: int) -> list[dict]:
         r = requests.post(TAVILY_URL, timeout=30, headers={"Authorization": f"Bearer {self.tavily_key}"},
                           json={"query": query, "max_results": n, "search_depth": "basic", "country": "india"})
-        if r.status_code in (400, 401, 403, 432, 433):  # bad request, bad key, plan or credit limit: retrying will not help
+        # bad key, plan or credit limit: retrying will not help. A 400 is about one query, so it only fails that query.
+        if r.status_code in (401, 403, 432, 433):
             raise SearchConfigError(f"Tavily {r.status_code}: {r.text[:200]}")
         r.raise_for_status()
         return [{"url": x.get("url", ""), "title": x.get("title", ""), "snippet": x.get("content", "")}

@@ -9,6 +9,7 @@ The model only reads and extracts. It never searches and its text is never used 
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import threading
@@ -24,7 +25,7 @@ MAX_BACKOFF_S = 60
 def retry_wait(retry_after: str | None, attempt: int) -> float:
     """Free tiers rate-limit often: honour Retry-After when given, else back off exponentially. Capped."""
     try:
-        if retry_after is not None:
+        if retry_after is not None and math.isfinite(float(retry_after)):
             return min(max(float(retry_after), 0.0), MAX_BACKOFF_S)
     except ValueError:
         pass

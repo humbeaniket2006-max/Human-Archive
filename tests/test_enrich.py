@@ -261,7 +261,6 @@ def test_empty_model_answer_is_not_cached(tmp_path, monkeypatch):
 
 
 def test_search_config_error_stops_the_run(tmp_path, monkeypatch):
-    import pytest
     from agent.search import SearchConfigError
 
     class BadKey(FakeSearcher):
@@ -271,8 +270,10 @@ def test_search_config_error_stops_the_run(tmp_path, monkeypatch):
     monkeypatch.setattr(enrich, "LLM", FakeLLM)
     monkeypatch.setattr(enrich, "Searcher", BadKey)
     monkeypatch.setattr(enrich, "fetch_site", lambda url: [])
-    with pytest.raises(SearchConfigError):
-        enrich.enrich_all([company(), company()], CFG, tmp_path, log=lambda *_: None)
+    done, stats = enrich.enrich_all([company(), company()], CFG, tmp_path, log=lambda *_: None)
+    assert "Tavily 401" in stats["stopped"]                      # returned, not raised: finished work is kept
+    assert all(c.status == "unverified" for c in done)
+    assert any(c.status_reason.startswith("not researched: run stopped") for c in done)
 
 
 def test_ownership_needs_a_retrieved_source():
@@ -335,3 +336,81 @@ def test_json_true_is_not_a_count():
                      "evidence": ev, "pages": []}, CFG)
     assert c.workers.method != "llm_search" and "branches_stated" not in c.score_parts
     assert enrich.as_count(12) == 12 and enrich.as_count(0) is None and enrich.as_count("12") is None
+
+
+# --- second review round (7 Dec) ---
+
+def test_ownership_source_matches_after_normalising():
+    ev = [{"url": "https://testfix.example/", "text": "family-owned since 1998", "kind": "fetched_page"}]
+    for cited in ("https://testfix.example", "http://www.testfix.example/", "testfix.example"):
+        c = company()
+        enrich.apply(c, {"facts": {"ownership": "owner_operated", "ownership_source": cited}, "evidence": ev, "pages": []}, CFG)
+        assert c.score_parts["ownership"] == "owner_operated", cited
+    assert enrich.norm_url("https://WWW.TestFix.example/about/?utm=1#x") == "testfix.example/about"
+    assert enrich.norm_url(None) == "" and enrich.norm_url(["x"]) == ""
+
+
+def test_page_urls_are_in_website_text(tmp_path, monkeypatch):
+    monkeypatch.setattr(enrich, "LLM", FakeLLM)
+    monkeypatch.setattr(enrich, "Searcher", FakeSearcher)
+    monkeypatch.setattr(enrich, "fetch_site", lambda url: [{"url": "https://testfix.example/about", "text": "About us", "emails": []}])
+    FakeLLM.prompts = []
+    enrich.enrich_all([company()], CFG, tmp_path, log=lambda *_: None)
+    assert "[page] https://testfix.example/about\nAbout us" in FakeLLM.prompts[0]
+
+
+def test_stopped_run_exits_nonzero_after_saving(tmp_path, monkeypatch):
+    import pytest
+    from agent import output, run
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    output.save_json([company()], run_dir / "discovered.json")
+    monkeypatch.setattr("agent.enrich.enrich_all", lambda cs, cfg, rd: (cs, {"stopped": "SearchConfigError: Tavily 432"}))
+    monkeypatch.delenv("SHEET_ID", raising=False)
+    args = type("A", (), {"industry": str(Path(__file__).parent.parent / "industries" / "repair_servicing.yaml"),
+                          "run": str(run_dir), "top": None, "sheet_id": None})()
+    with pytest.raises(SystemExit, match="stopped early"):
+        run.cmd_enrich(args)
+    assert (run_dir / "final.csv").exists()
+
+
+def test_operator_domains_compared_in_lowercase():
+    cfg = dict(CFG, operator_domains=["Samsung.com"])
+    c = company()
+    c.website = Sourced("https://www.samsung.com/in/support/", "", "places_api")
+    assert enrich.is_operator_site(c, cfg)
+
+
+def test_brand_words_dropped_only_as_exact_runs():
+    from agent.verify import company_tokens
+
+    assert company_tokens("Sam Electronics Samsung Service Centre", "samsung.com") == ["sam", "electronics"]
+    assert company_tokens("App Care Solutions", "apple.com") == ["app", "solutions"]
+    assert company_tokens("Hero MotoCorp Bhatia Motors", "heromotocorp.com") == ["bhatia", "motors"]
+    assert company_tokens("Blue Star Gupta Cooling", "bluestarindia.com") == ["gupta", "cooling"]
+    assert company_tokens("TestFix Phone Repair") == ["testfix", "phone"]
+
+
+def test_retry_after_nan_falls_back_to_backoff():
+    import agent.llm as lm
+
+    assert lm.retry_wait("nan", 1) == 8 and lm.retry_wait("inf", 0) == 4
+
+
+def test_tavily_400_fails_only_that_query(monkeypatch):
+    import pytest
+    import agent.search as sm
+
+    class R:
+        status_code, text = 400, "query too long"
+
+        def raise_for_status(self):
+            raise RuntimeError("HTTP 400")
+
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test")
+    monkeypatch.setattr(sm.requests, "post", lambda *a, **k: R())
+    s = sm.Searcher(sleep=lambda x: None)
+    with pytest.raises(sm.SearchFailed):
+        s.search("q")
+    assert sm.Searcher(retries=0, sleep=lambda x: None).retries == 1

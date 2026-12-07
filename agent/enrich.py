@@ -5,6 +5,7 @@ import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from urllib.parse import urlparse
 
 from .discover import domain_of
 from .fetch import fetch, fetch_site
@@ -76,7 +77,15 @@ def title_rank(title: str, titles: list[str]) -> int:
 
 
 def is_operator_site(c: Company, cfg: dict) -> bool:
-    return domain_of(c.website.value or "") in set(cfg.get("operator_domains", []))
+    return domain_of(c.website.value or "") in {d.lower() for d in cfg.get("operator_domains", [])}
+
+
+def norm_url(u) -> str:
+    """Compare URLs the way a person would: scheme, www, query, fragment and trailing slash ignored."""
+    if not isinstance(u, str) or not u.strip():
+        return ""
+    p = urlparse(u.strip() if "://" in u else "https://" + u.strip())
+    return p.netloc.lower().removeprefix("www.") + p.path.rstrip("/")
 
 
 def as_str(v) -> str:
@@ -117,7 +126,7 @@ def research(c: Company, cfg: dict, llm: LLM, searcher: Searcher, run_dir: Path)
     # An authorised centre listed on a brand site (samsung.com, ...) is run by a separate operator:
     # the brand site says nothing about who runs this outlet, so it is not fetched.
     pages = fetch_site(website) if website and not is_operator_site(c, cfg) else []
-    site_text = " ".join(p["text"] for p in pages)[:4000]
+    site_text = "\n\n".join(f"[page] {p['url']}\n{p['text']}" for p in pages)[:4000]
 
     # Search in code; dedupe by URL. These results are evidence the verifier can check.
     results, seen, failed = [], set(), 0
@@ -177,7 +186,7 @@ def apply(c: Company, r: dict, cfg: dict) -> None:
     operator = is_operator_site(c, cfg)
     # On a brand site, names and emails belong to the brand, not to this outlet's operator.
     domain = "" if operator else domain_of(c.website.value or "")
-    brand = domain_of(c.website.value or "").split(".")[0] if operator else ""
+    brand = domain_of(c.website.value or "") if operator else ""
 
     if facts.get("still_operating") is False:
         c.status, c.status_reason = "excluded", "research says the business is no longer operating"
@@ -231,9 +240,13 @@ def apply(c: Company, r: dict, cfg: dict) -> None:
                                        em["url"] if em else (c.sites[0].maps_url if c.sites else ""), "places_api/fetched_page",
                                        "general business contact", bool(em or phone))
 
-    ev_urls = {e["url"] for e in evidence}
+    ev_urls = {norm_url(e["url"]) for e in evidence} - {""}
+
+    def retrieved(u) -> bool:
+        return bool(norm_url(u)) and norm_url(u) in ev_urls
+
     staff, src = as_count(facts.get("hands_on_staff")), as_str(facts.get("staff_source"))
-    if staff and src in ev_urls:
+    if staff and retrieved(src):
         c.workers = Sourced(staff, src, "llm_search", f"stated on {src}")
 
     tasks = next((st["tasks"] for st in cfg["sub_types"] if st["name"] == c.sub_type), [])
@@ -241,12 +254,12 @@ def apply(c: Company, r: dict, cfg: dict) -> None:
 
     # Ownership changes the score, so it needs a source the agent retrieved, like staff and branches.
     own, own_src = as_str(facts.get("ownership")), as_str(facts.get("ownership_source"))
-    if own not in OWNERSHIP_SPEED or own_src not in ev_urls:
+    if own not in OWNERSHIP_SPEED or not retrieved(own_src):
         own, own_src = "unknown", None
     score_company(c, cfg, own)
     c.score_parts["ownership_source"] = own_src
     b = as_count(facts.get("branches_in_city"))
-    if b and as_str(facts.get("branches_source")) in ev_urls:
+    if b and retrieved(facts.get("branches_source")):
         c.score_parts["branches_stated"] = b
 
     c.why = why_line(c)
@@ -286,23 +299,33 @@ def enrich_all(companies: list[Company], cfg: dict, run_dir: Path, log=print) ->
     llm = LLM(llm_cfg.get("model"), llm_cfg.get("base_url"), json_mode=llm_cfg.get("json_mode", True))
     searcher = Searcher(llm_cfg.get("search_provider"))
     todo = [c for c in companies if c.status != "excluded"][: llm_cfg.get("enrich_top", 80)]
-    errors = 0
-    with ThreadPoolExecutor(max_workers=llm_cfg.get("concurrency", 4)) as ex:
-        futs = {ex.submit(research, c, cfg, llm, searcher, run_dir): c for c in todo}
+    errors, stopped, done = 0, "", set()
+    ex = ThreadPoolExecutor(max_workers=llm_cfg.get("concurrency", 4))
+    futs = {ex.submit(research, c, cfg, llm, searcher, run_dir): c for c in todo}
+    try:
         for i, f in enumerate(as_completed(futs), 1):
             c = futs[f]
             try:
                 apply(c, f.result(), cfg)
-            except SearchConfigError:  # bad key or missing package: every company would fail, so stop now
-                ex.shutdown(wait=False, cancel_futures=True)
-                raise
+            except SearchConfigError as e:  # bad key, no credits, missing package: every company would fail
+                stopped = f"{type(e).__name__}: {str(e)[:200]}"
+                log(f"  stopping: {stopped}")
+                break
             except Exception as e:  # one company failing must not stop the run
                 errors += 1
                 c.status, c.status_reason = "unverified", f"research failed: {type(e).__name__}: {str(e)[:120]}"
+            done.add(id(c))
             log(f"  [{i}/{len(todo)}] {c.name.value}: {c.status}")
+    finally:
+        # do not wait for queued companies; running ones finish in the background and are cached
+        ex.shutdown(wait=False, cancel_futures=True)
+    if stopped:
+        for c in todo:
+            if id(c) not in done:
+                c.status, c.status_reason = "unverified", f"not researched: run stopped ({stopped[:120]})"
     stats = dict(llm.usage, web_search_requests=searcher.calls, search_errors=searcher.errors,
                  search_provider=searcher.provider, model=llm.model, llm_base_url=llm.base_url,
-                 researched=len(todo), errors=errors)
+                 researched=len(done), errors=errors, stopped=stopped)
     pin, pout, ps = llm_cfg.get("price_in_per_mtok"), llm_cfg.get("price_out_per_mtok"), llm_cfg.get("price_per_1k_searches")
     if pin is not None and pout is not None and ps is not None:
         stats["llm_cost_usd"] = round(stats["input_tokens"] / 1e6 * pin + stats["output_tokens"] / 1e6 * pout

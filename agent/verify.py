@@ -48,12 +48,31 @@ COMPANY_STOP = {
 }
 
 
+def brand_word_spans(words: list[str], brand_domain: str) -> set[int]:
+    """Indexes of words that spell the brand: one word or a run of words joined, e.g. "Hero MotoCorp" for
+    heromotocorp.com, "Blue Star" for bluestarindia.com. Exact runs only, so "Sam" is not "samsung"."""
+    label = norm(brand_domain.split(".")[0]).replace(" ", "")
+    if not label:
+        return set()
+    targets = {label, label.removesuffix("india")} - {""}
+    out: set[int] = set()
+    for i in range(len(words)):
+        joined = ""
+        for j in range(i, len(words)):
+            joined += words[j]
+            if joined in targets:
+                out.update(range(i, j + 1))
+            if len(joined) >= len(label):
+                break
+    return out
+
+
 def company_tokens(company_name: str, ignore: str = "") -> list[str]:
-    """Distinctive words of a company name. `ignore` drops brand words (e.g. "samsung" for an authorised
-    centre on samsung.com), so a brand executive named next to the brand does not count for the outlet."""
-    ign = norm(ignore).replace(" ", "")
-    return [t for t in norm(company_name).split()
-            if t not in COMPANY_STOP and len(t) > 2 and not (ign and t in ign)]
+    """Distinctive words of a company name. `ignore` is a brand domain (e.g. samsung.com for an authorised
+    centre): the brand's words are dropped, so a brand executive named next to the brand does not count."""
+    words = norm(company_name).split()
+    drop = brand_word_spans(words, ignore) if ignore else set()
+    return [t for i, t in enumerate(words) if i not in drop and t not in COMPANY_STOP and len(t) > 2]
 
 
 def check_person(name: str, evidence: list[dict], company_name: str = "", company_domain: str = "", ignore: str = "") -> dict:
