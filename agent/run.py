@@ -124,38 +124,110 @@ def cmd_enrich(args) -> None:
         output.push_sheet_or_warn(final, args.sheet_id or os.environ["SHEET_ID"], run_dir.name[:80] + "_final")
 
 
-def cmd_send(args) -> None:
-    """Send the opening message. Every send goes to --test-recipient, which must match .env; never to a business."""
+def cmd_draft(args) -> None:
+    """Write the opening email and LinkedIn note for each company into final.json/final.csv and check them."""
     from . import outreach
 
     cfg = yaml.safe_load(Path(args.industry).read_text())
-    if args.channel != "linkedin":
-        raise SystemExit("Only --channel linkedin is built so far; email (Brevo) comes next.")
-    recipient = outreach.check_test_recipient(args.test_recipient, "LINKEDIN_TEST_RECIPIENT")
+    run_dir = Path(args.run)
+    final = output.load_json(run_dir / "final.json")
+    limit = int(cfg.get("outreach", {}).get("linkedin_note_limit", 300))
+    bad = 0
+    for i, c in enumerate(final, 1):
+        em, note = outreach.email(cfg, c), outreach.linkedin_note(cfg, c)
+        c.opening_message = f"Subject: {em['subject']}\n\n{em['text']}\n\n--- LinkedIn note ---\n{note}"
+        issues = outreach.check_message(em["text"], "email") + outreach.check_message(note, "linkedin", limit)
+        bad += bool(issues)
+        print(f"\n#{i} {c.name.value}  [{c.status}]\nSubject: {em['subject']}\n{em['text']}\n"
+              f"LinkedIn note ({len(note)} chars): {note}\nChecks: {'PASS' if not issues else '; '.join(issues)}")
+    output.save_json(final, run_dir / "final.json")
+    output.save_csv(final, run_dir / "final.csv")
+    print(f"\nDrafted {len(final)}; {len(final) - bad} pass all checks. Saved to final.json / final.csv (Opening email / DM column).")
 
+
+def _today(args):
+    from datetime import date
+
+    return date.fromisoformat(args.today) if getattr(args, "today", None) else date.today()
+
+
+def cmd_send(args) -> None:
+    """Send the opening email and/or LinkedIn invitation. Every send goes to the test recipient(s) in .env."""
+    from . import outreach
+
+    cfg = yaml.safe_load(Path(args.industry).read_text())
+    channels = ["email", "linkedin"] if args.channel == "both" else [args.channel]
+    if len(channels) == 2 and args.test_recipient:
+        raise SystemExit("With --channel both, use --test-email and --test-linkedin instead of --test-recipient.")
+    to = {}
+    if "email" in channels:
+        to["email"] = outreach.check_test_recipient(args.test_email or args.test_recipient, "EMAIL_TEST_RECIPIENT")
+    if "linkedin" in channels:
+        to["linkedin"] = outreach.check_test_recipient(args.test_linkedin or args.test_recipient, "LINKEDIN_TEST_RECIPIENT")
+
+    days = cfg.get("outreach", {}).get("followup_days", [3, 7])
+    limit = int(cfg.get("outreach", {}).get("linkedin_note_limit", 300))
     companies = output.load_json(Path(args.run) / "final.json")[: args.limit] if args.run else [None]
     for c in companies:
-        note = outreach.linkedin_note(cfg, c)
-        label = c.name.value if c else "(no run: generic note)"
-        print(f"\n{label}\nTo (test recipient): {recipient}\nNote ({len(note)} chars): {note}")
-        if args.dry_run:
-            continue
-        from .unipile import Unipile
+        label = c.name.value if c else "(no run: generic message)"
+        if "email" in channels:
+            em = outreach.email(cfg, c)
+            print(f"\n{label}\nEmail to (test recipient): {to['email']}\nSubject: {em['subject']}\n{em['text']}")
+            if not args.dry_run:
+                from .brevo import Brevo
 
-        li = Unipile()
-        user = li.resolve_user(recipient)
-        res = li.send_invitation(user["id"], note, int(cfg.get("outreach", {}).get("linkedin_note_limit", 300)))
-        print(f"Invitation sent to {user['display_name'] or user['public_identifier']}: {res}")
-        if args.run and c:
-            outreach.record(Path(args.run), c, "linkedin_invite", recipient, res)
+                mid = Brevo().send(to["email"], em["subject"], em["text"])
+                print(f"Brevo message id: {mid}")
+                if args.run and c:
+                    e = outreach.record(Path(args.run), c, "email_opening", to["email"], {"message_id": mid},
+                                        _today(args), days)
+                    print(f"Follow-ups scheduled: {e['schedule']}")
+        if "linkedin" in channels:
+            note = outreach.linkedin_note(cfg, c)
+            print(f"\n{label}\nLinkedIn to (test recipient): {to['linkedin']}\nNote ({len(note)} chars): {note}")
+            if not args.dry_run:
+                from .unipile import Unipile, UnipileError
+
+                li = Unipile()
+                user = li.resolve_user(to["linkedin"])
+                try:
+                    res = li.send_invitation(user["id"], note, limit)
+                    step = "linkedin_invite"
+                except UnipileError as err:
+                    # already connected (or an invite is pending): send a message instead of an invitation
+                    if err.status != 409 and not any(w in (err.error_type + str(err)).lower() for w in ("already", "connected", "conflict")):
+                        raise
+                    print(f"Invitation not possible ({err}); sending a message instead.")
+                    res, step = li.send_message(user["id"], note), "linkedin_message"
+                print(f"Unipile {step}: {res}")
+                if args.run and c:
+                    outreach.record(Path(args.run), c, step, to["linkedin"], res, _today(args), days)
 
 
-def cmd_preflight(args) -> None:
-    from .preflight import run_preflight
+def cmd_followup(args) -> None:
+    """Send follow-ups due today (day 3, day 7) to the test email; stop on reply, bounce or unsubscribe."""
+    from . import outreach
 
-    if not run_preflight():
-        raise SystemExit("Preflight failed: fix the items marked MISSING or FAIL.")
-    print("Preflight OK")
+    cfg = yaml.safe_load(Path(args.industry).read_text())
+    to = outreach.check_test_recipient(args.test_recipient, "EMAIL_TEST_RECIPIENT")
+    run_dir = Path(args.run)
+    final = output.load_json(run_dir / "final.json") if (run_dir / "final.json").exists() else []
+    brevo = None
+    if not (args.dry_run and args.no_events):  # real sends always check events first
+        from .brevo import Brevo
+
+        brevo = Brevo()
+    today = _today(args)
+    print(f"Follow-ups for {today.isoformat()}{' (dry run: nothing is sent)' if args.dry_run else ''}:")
+    acts = outreach.followups(run_dir, cfg, {c.key: c for c in final}, today, to, brevo, args.dry_run)
+    print(f"{len(acts)} {'would be sent' if args.dry_run else 'sent'}.")
+
+
+def cmd_mark_replied(args) -> None:
+    from . import outreach
+
+    key = outreach.mark_replied(Path(args.run), args.company)
+    print(f"Marked {args.company!r} as replied ({key}); its follow-ups are stopped.")
 
 
 def main() -> None:
@@ -177,15 +249,34 @@ def main() -> None:
     e.set_defaults(func=cmd_enrich)
     pf = sub.add_parser("preflight", help="check env vars (names only) and ping each service once")
     pf.set_defaults(func=cmd_preflight)
+    dr = sub.add_parser("draft", help="Step 3a: write and check the opening email and LinkedIn note per company")
+    dr.add_argument("--industry", required=True)
+    dr.add_argument("--run", required=True)
+    dr.set_defaults(func=cmd_draft)
     s = sub.add_parser("send", help="Step 3: send the opening message to your TEST recipient only")
     s.add_argument("--industry", required=True)
-    s.add_argument("--channel", choices=["linkedin", "email"], required=True)
-    s.add_argument("--test-recipient", required=True,
+    s.add_argument("--channel", choices=["linkedin", "email", "both"], required=True)
+    s.add_argument("--test-recipient", default="",
                    help="your own LinkedIn profile URL or email; must match LINKEDIN_TEST_RECIPIENT / EMAIL_TEST_RECIPIENT")
+    s.add_argument("--test-email", default="", help="with --channel both: your test email (must match EMAIL_TEST_RECIPIENT)")
+    s.add_argument("--test-linkedin", default="", help="with --channel both: your test profile (must match LINKEDIN_TEST_RECIPIENT)")
+    s.add_argument("--today", default=None, help="YYYY-MM-DD; day 0 of the follow-up schedule (default today)")
     s.add_argument("--run", default=None, help="run folder; notes are built from its final.json")
     s.add_argument("--limit", type=int, default=1, help="how many companies' messages to send (default 1)")
     s.add_argument("--dry-run", action="store_true", help="print the messages, send nothing")
     s.set_defaults(func=cmd_send)
+    f = sub.add_parser("followup", help="Step 3c: send follow-ups due today to your TEST email (cron-friendly)")
+    f.add_argument("--industry", required=True)
+    f.add_argument("--run", required=True)
+    f.add_argument("--test-recipient", required=True, help="your test email; must match EMAIL_TEST_RECIPIENT")
+    f.add_argument("--today", default=None, help="YYYY-MM-DD to simulate a date (default today)")
+    f.add_argument("--dry-run", action="store_true", help="show what would send, send nothing")
+    f.add_argument("--no-events", action="store_true", help="skip the Brevo bounce/unsubscribe check (dry runs only)")
+    f.set_defaults(func=cmd_followup)
+    m = sub.add_parser("mark-replied", help="stop a company's sequence by hand when a reply comes in")
+    m.add_argument("--run", required=True)
+    m.add_argument("--company", required=True, help="company name as in the sheet, or its key")
+    m.set_defaults(func=cmd_mark_replied)
     args = p.parse_args()
     args.func(args)
 

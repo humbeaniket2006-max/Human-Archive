@@ -414,3 +414,34 @@ def test_tavily_400_fails_only_that_query(monkeypatch):
     with pytest.raises(sm.SearchFailed):
         s.search("q")
     assert sm.Searcher(retries=0, sleep=lambda x: None).retries == 1
+
+
+# --- live-run fix (7 Dec): blended search snippets ---
+
+def test_blended_snippet_is_not_credited_to_its_url(tmp_path, monkeypatch):
+    blended = ("Arjun Testwala - Founder @ TestFix | LinkedIn" "TestFix - Company Profile, Team & Competitors - Tracxn"
+               " ... The founders of TestFix are Arjun Testwala and Meera Otherperson.")
+    results = [
+        {"url": "https://www.linkedin.com/in/arjun-testwala", "title": "Arjun Testwala - Founder @ TestFix | LinkedIn", "snippet": blended},
+        {"url": "https://tracxn.example/testfix", "title": "TestFix - Company Profile, Team & Competitors - Tracxn",
+         "snippet": "The founders of TestFix are Arjun Testwala and Meera Otherperson."},
+    ]
+    cleaned = enrich.clean_results(results)
+    assert cleaned[0]["snippet"] == "" and cleaned[1]["snippet"]          # own snippet kept, blended dropped
+    assert enrich.clean_results([{"url": "u", "title": "t", "snippet": "x" * 700}])[0]["snippet"] == ""
+    answer = '{"people": [{"name": "Meera Otherperson", "title": "Co-Founder"}], "still_operating": true}'
+    done, _ = run_offline(tmp_path, monkeypatch, answer, results)
+    # Meera appears only on tracxn once the blended LinkedIn snippet is dropped: one source, not verified
+    assert done[0].status != "verified" and "linkedin" not in done[0].status_reason
+
+
+def test_blended_title_is_cut_back_to_its_own_part():
+    results = [
+        {"url": "https://www.linkedin.com/in/arjun-testwala",
+         "title": "Arjun Testwala - Founder @ TestFix | LinkedInTestFix - Company Profile & Team - TracxnMeera Otherperson - Cofounder",
+         "snippet": ""},
+        {"url": "https://tracxn.example/testfix", "title": "TestFix - Company Profile & Team - Tracxn", "snippet": "ok"},
+    ]
+    cleaned = enrich.clean_results(results)
+    assert cleaned[0]["title"] == "Arjun Testwala - Founder @ TestFix | LinkedIn"
+    assert cleaned[1]["title"] == "TestFix - Company Profile & Team - Tracxn" and cleaned[1]["snippet"] == "ok"

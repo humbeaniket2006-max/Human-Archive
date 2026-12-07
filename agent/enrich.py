@@ -99,6 +99,27 @@ def as_count(v) -> int | None:
     return int(v)
 
 
+MAX_SNIPPET = 600
+
+
+def clean_results(results: list[dict]) -> list[dict]:
+    """Keep only each result's own text. Search engines sometimes return a blended title or body that glues
+    other results' titles and text onto one URL; crediting that text to the URL would create false
+    'independent' sources for the verifier. Blended titles are cut back; blended snippets are dropped."""
+    titles = [r["title"].strip() for r in results if len(r.get("title", "").strip()) > 15]
+    out = []
+    for r in results:
+        snip = r.get("snippet", "") or ""
+        own = r.get("title", "").strip()
+        others = [t for t in titles if t != own]
+        # A blended title starts with its own title, then other results' titles: cut at the first one.
+        cuts = [own.find(t) for t in others if own.find(t) > 0]
+        title = own[: min(cuts)].strip() if cuts else own
+        blended = len(snip) > MAX_SNIPPET or any(t in snip for t in others)
+        out.append({**r, "title": title, "snippet": "" if blended else snip})
+    return out
+
+
 def search_queries(c: Company, cfg: dict) -> list[str]:
     llm_cfg = cfg.get("llm", {})
     area = c.sites[0].area if c.sites else c.city
@@ -143,6 +164,7 @@ def research(c: Company, cfg: dict, llm: LLM, searcher: Searcher, run_dir: Path)
                 results.append(r)
     if queries and failed == len(queries):
         raise SearchFailed(f"all {failed} searches failed; not cached, rerun enrich to retry")
+    results = clean_results(results)
 
     prompt = PROMPT.format(
         name=c.name.value, sub_type=c.sub_type, city=c.city, n_sites=c.n_sites,

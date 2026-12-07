@@ -146,7 +146,8 @@ def test_recipient_guard(monkeypatch):
 
 
 def send_args(**kw):
-    base = dict(industry=str(CFG_PATH), channel="linkedin", test_recipient=ME, run=None, limit=1, dry_run=False)
+    base = dict(industry=str(CFG_PATH), channel="linkedin", test_recipient=ME, test_email="", test_linkedin="",
+                run=None, limit=1, dry_run=False, today="2026-12-07")
     return type("A", (), {**base, **kw})()
 
 
@@ -195,6 +196,157 @@ def test_send_goes_to_test_recipient_and_records_state(tmp_path, monkeypatch):
     assert step["step"] == "linkedin_invite" and step["to"] == ME and step["invitation_id"] == "inv_9"
 
 
-def test_email_channel_not_built_yet(monkeypatch):
-    with pytest.raises(SystemExit, match="Only --channel linkedin"):
-        run.cmd_send(send_args(channel="email"))
+# --- email, Brevo, follow-ups (Phase 02) ---
+
+TEST_EMAIL = "me.test@example.com"
+
+
+def test_email_has_five_lines_and_passes_checks():
+    em = outreach.email(CFG, company("Ravi Gupta"))
+    assert em["subject"] == "Paid 1-2 day recording visit at Gupta Mobile Care?"
+    assert em["text"].startswith("Hi Ravi,") and em["text"].endswith('reply "unsubscribe".')
+    assert outreach.check_message(em["text"], "email") == []
+    assert "IGNORE" not in em["text"]                            # c.why / website text never used
+    for step in ("day3", "day7"):
+        assert "{" not in outreach.email(CFG, company(), step)["text"]
+
+
+def test_check_message_catches_problems():
+    assert "contains an em or en dash" in outreach.check_message("Human Archive \u2014 hi", "linkedin")
+    assert any(i.startswith("missing: paid per recorded hour") for i in outreach.check_message("Human Archive call", "linkedin"))
+    assert any("over 200" in i for i in outreach.check_message("x" * 250, "linkedin", 200))
+
+
+class FakeBrevo:
+    def __init__(self, events=None):
+        self.sent, self.events = [], events or {}
+
+    def send(self, to, subject, text, in_reply_to=""):
+        self.sent.append({"to": to, "subject": subject, "in_reply_to": in_reply_to})
+        return f"<msg{len(self.sent)}@brevo>"
+
+    def stop_event(self, message_id):
+        return self.events.get(message_id, "")
+
+
+def sequence(tmp_path, monkeypatch, fake):
+    """Send day 0 for one company via the CLI with fake clients; returns the run dir."""
+    from agent import output
+    import agent.brevo as bm
+
+    monkeypatch.setattr(bm, "Brevo", lambda *a, **k: fake)
+    monkeypatch.setenv("EMAIL_TEST_RECIPIENT", TEST_EMAIL)
+    output.save_json([company("Ravi Gupta")], tmp_path / "final.json")
+    run.cmd_send(send_args(channel="email", test_recipient=TEST_EMAIL, run=str(tmp_path)))
+    return tmp_path
+
+
+def fu_args(run_dir, today, dry_run=True, to=TEST_EMAIL):
+    return type("A", (), dict(industry=str(CFG_PATH), run=str(run_dir), test_recipient=to, today=today,
+                              dry_run=dry_run, no_events=False))()
+
+
+def test_email_send_records_day3_day7_schedule(tmp_path, monkeypatch):
+    fake = FakeBrevo()
+    sequence(tmp_path, monkeypatch, fake)
+    assert fake.sent[0]["to"] == TEST_EMAIL
+    e = json.loads((tmp_path / "outreach_state.json").read_text())["domain:gupta.example"]
+    assert e["steps"][0]["step"] == "email_opening" and e["steps"][0]["message_id"] == "<msg1@brevo>" and e["steps"][0]["at"]
+    assert e["schedule"] == {"day3": "2026-12-10", "day7": "2026-12-14"}
+
+
+def test_followup_due_on_day3_then_day7_then_finished(tmp_path, monkeypatch, capsys):
+    fake = FakeBrevo()
+    sequence(tmp_path, monkeypatch, fake)
+    run.cmd_followup(fu_args(tmp_path, "2026-12-09"))                 # day 2: nothing due
+    assert "nothing due (day3 on 2026-12-10)" in capsys.readouterr().out
+    run.cmd_followup(fu_args(tmp_path, "2026-12-10"))                 # day 3, dry run
+    assert "WOULD SEND day3" in capsys.readouterr().out and len(fake.sent) == 1
+    run.cmd_followup(fu_args(tmp_path, "2026-12-10", dry_run=False))  # day 3, real (fake client)
+    assert len(fake.sent) == 2 and fake.sent[1]["in_reply_to"] == "<msg1@brevo>"   # same thread
+    run.cmd_followup(fu_args(tmp_path, "2026-12-14", dry_run=False))  # day 7
+    run.cmd_followup(fu_args(tmp_path, "2026-12-20", dry_run=False))  # done
+    assert len(fake.sent) == 3 and "sequence finished" in capsys.readouterr().out
+
+
+def test_reply_stops_the_sequence(tmp_path, monkeypatch, capsys):
+    fake = FakeBrevo()
+    sequence(tmp_path, monkeypatch, fake)
+    run.cmd_mark_replied(type("A", (), {"run": str(tmp_path), "company": "gupta mobile care"})())
+    run.cmd_followup(fu_args(tmp_path, "2026-12-10", dry_run=False))
+    run.cmd_followup(fu_args(tmp_path, "2026-12-14", dry_run=False))
+    assert len(fake.sent) == 1                                          # only the opening email
+    assert "stopped (replied (marked by hand" in capsys.readouterr().out
+
+
+def test_bounce_or_unsubscribe_stops_the_sequence(tmp_path, monkeypatch):
+    for event in ("hardbounces", "unsubscribed"):
+        fake = FakeBrevo(events={"<msg1@brevo>": event})
+        d = tmp_path / event
+        d.mkdir()
+        sequence(d, monkeypatch, fake)
+        run.cmd_followup(fu_args(d, "2026-12-10", dry_run=False))
+        assert len(fake.sent) == 1
+        assert json.loads((d / "outreach_state.json").read_text())["domain:gupta.example"]["stopped"] == f"brevo event: {event}"
+
+
+def test_followup_refuses_without_matching_test_email(tmp_path, monkeypatch):
+    fake = FakeBrevo()
+    sequence(tmp_path, monkeypatch, fake)
+    with pytest.raises(SystemExit, match="does not match"):
+        run.cmd_followup(fu_args(tmp_path, "2026-12-10", dry_run=False, to="owner@real-business.example"))
+    assert len(fake.sent) == 1
+
+
+def test_mark_replied_unknown_company(tmp_path):
+    with pytest.raises(SystemExit, match="No outreach found"):
+        outreach.mark_replied(tmp_path, "Nobody Ltd")
+
+
+def test_linkedin_falls_back_to_message_when_already_connected(tmp_path, monkeypatch):
+    import agent.unipile as um
+    from agent import output
+
+    class Connected:
+        def resolve_user(self, profile):
+            return {"id": "ACoTEST", "public_identifier": "t", "display_name": "T"}
+
+        def send_invitation(self, user_id, note, limit):
+            raise um.UnipileError(409, "provider/conflict", "already connected")
+
+        def send_message(self, user_id, text):
+            return {"chat_id": "c1", "message_id": "m1"}
+
+    monkeypatch.setattr(um, "Unipile", Connected)
+    monkeypatch.setenv("LINKEDIN_TEST_RECIPIENT", ME)
+    output.save_json([company()], tmp_path / "final.json")
+    run.cmd_send(send_args(run=str(tmp_path)))
+    step = json.loads((tmp_path / "outreach_state.json").read_text())["domain:gupta.example"]["steps"][0]
+    assert step["step"] == "linkedin_message" and step["message_id"] == "m1"
+
+
+def test_brevo_client_request_shape(monkeypatch):
+    from agent import brevo as bm
+
+    monkeypatch.setenv("BREVO_API_KEY", "k")
+    monkeypatch.setenv("BREVO_SENDER_EMAIL", "from@example.com")
+    monkeypatch.setenv("BREVO_SENDER_NAME", "Aniket")
+    monkeypatch.setenv("REPLY_TO_EMAIL", "reply@example.com")
+    s = FakeSession(Resp(201, {"messageId": "<abc@relay>"}), Resp(200, {"events": [{"event": "delivered"}, {"event": "hardBounces"}]}))
+    b = bm.Brevo(session=s)
+    assert b.send("to@example.com", "Subj", "Body", in_reply_to="<prev@relay>") == "<abc@relay>"
+    method, url, kw = s.calls[0]
+    assert url == "https://api.brevo.com/v3/smtp/email" and kw["headers"]["api-key"] == "k"
+    assert kw["json"]["replyTo"] == {"email": "reply@example.com"} and kw["json"]["to"] == [{"email": "to@example.com"}]
+    assert kw["json"]["headers"]["In-Reply-To"] == "<prev@relay>" and "List-Unsubscribe" in kw["json"]["headers"]
+    assert b.stop_event("<abc@relay>") == "hardbounces"
+
+
+def test_brevo_needs_reply_to(monkeypatch):
+    from agent import brevo as bm
+
+    monkeypatch.setenv("BREVO_API_KEY", "k")
+    monkeypatch.setenv("BREVO_SENDER_EMAIL", "from@example.com")
+    monkeypatch.delenv("REPLY_TO_EMAIL", raising=False)
+    with pytest.raises(SystemExit, match="REPLY_TO_EMAIL"):
+        bm.Brevo(session=FakeSession())

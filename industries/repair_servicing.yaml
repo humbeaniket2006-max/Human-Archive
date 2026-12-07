@@ -147,3 +147,35 @@ outreach:
   linkedin_note_short: >-
     Hi {greeting}, Human Archive (YC-backed) films skilled hand work to train robots. 1-2 day visit, small
     cap camera, paid per recorded hour. Each worker agrees; faces blurred. 10-min call?
+  # Email: {greeting}, {company}, {task} (first hands-on task for the sub-type, from sub_types above),
+  # {sender} (BREVO_SENDER_NAME). Plain text; an unsubscribe line is always added.
+  email_subject: "Paid 1-2 day recording visit at {company}?"
+  email_body: |-
+    Hi {greeting},
+
+    I'm {sender} from Human Archive, a YC-backed company that records first-person video of skilled hand work to train robots.
+    We would like to visit {company} for 1 to 2 days: your staff wear a small cap camera during normal work, such as {task}.
+    You are paid for every recorded hour.
+    Each worker agrees before anything is recorded, and faces are blurred in every video.
+    Would a 10-minute call this week work, or a one-day trial?
+
+    {sender}
+    Human Archive
+  followup_day3_subject: "Re: Paid 1-2 day recording visit at {company}?"
+  followup_day3_body: |-
+    Hi {greeting},
+
+    Following up on my note about a paid 1 to 2 day recording visit at {company}. You are paid per recorded hour, and each worker agrees first.
+    Is a 10-minute call this week possible?
+
+    {sender}
+  followup_day7_subject: "Re: Paid 1-2 day recording visit at {company}?"
+  followup_day7_body: |-
+    Hi {greeting},
+
+    Last note from me. If a paid recording visit at {company} is not a fit right now, no reply is needed.
+    If it is, reply here and I will set up a 10-minute call.
+
+    {sender}
+  unsubscribe_line: 'To stop these emails, reply "unsubscribe".'
+  followup_days: [3, 7]
