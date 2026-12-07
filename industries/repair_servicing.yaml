@@ -96,6 +96,7 @@ discovery:
 operator_domains:
   - ather.energy
   - samsung.com
+  - samsungdigitalservicecenter.com   # Samsung's locator pages for authorised centres
   - apple.com
   - mi.com
   - oneplus.in
@@ -116,7 +117,7 @@ operator_domains:
 # Model: any OpenAI-compatible API. LLM_BASE_URL / LLM_MODEL / LLM_API_KEY env vars override these.
 llm:
   base_url: https://api.groq.com/openai/v1   # Groq free tier (open models)
-  model: llama-3.3-70b-versatile
+  model: openai/gpt-oss-120b     # open-weight model on Groq free tier (check console.groq.com/docs/models)
   json_mode: true
   search_provider: null        # null = auto (tavily if key set, else duckduckgo)
   # Searches per company. {name}, {city}, {area} are filled in.

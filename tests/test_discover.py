@@ -76,3 +76,31 @@ def test_csv_formula_escaped():
     from agent.output import cell
     assert cell("=HYPERLINK(\"x\")") == "'=HYPERLINK(\"x\")"
     assert cell("Normal Name") == "Normal Name" and cell(5) == 5
+
+
+# --- live-run fixes (7 Dec): shapes seen in real Places results, synthetic names ---
+
+def test_builder_subdomains_are_separate_businesses():
+    a = to_site({**place("g1", "Alpha Mobile", "https://alpha-mobile.grexa.site/"), "nationalPhoneNumber": "098100 00001"}, "Gurgaon", "q")
+    b = to_site({**place("g2", "Beta Mobile", "https://beta-mobile.grexa.site/"), "nationalPhoneNumber": "098100 00002"}, "Gurgaon", "q")
+    assert company_key(a) != company_key(b) and company_key(a) == "host:alpha-mobile.grexa.site"
+
+
+def test_google_sites_are_generic_and_fall_back_to_phone():
+    a = to_site({**place("s1", "Alpha", "https://sites.google.com/view/alpha/home"), "nationalPhoneNumber": "098100 00001"}, "Delhi", "q")
+    b = to_site({**place("s2", "Beta", "https://sites.google.com/view/beta/home"), "nationalPhoneNumber": "098100 00002"}, "Delhi", "q")
+    assert company_key(a) == "phone:9810000001" and company_key(a) != company_key(b)
+
+
+def test_brand_locator_domain_split_per_operator():
+    ops = set(CFG["operator_domains"])
+    u = "https://servicecenter.samsungdigitalservicecenter.com/authorised-center-x/Home?utm_source=locator"
+    a = to_site({**place("o1", "Authorised Center X", u), "nationalPhoneNumber": "098100 00001"}, "Gurgaon", "q")
+    b = to_site({**place("o2", "Authorised Center Y", u.replace("-x", "-y")), "nationalPhoneNumber": "098100 00002"}, "Gurgaon", "q")
+    assert company_key(a, ops) != company_key(b, ops) and company_key(a, ops).startswith("operator:samsungdigitalservicecenter.com:")
+
+
+def test_same_chain_domain_still_grouped():
+    a = to_site(place("c1", "Chain One", "https://www.chain.example/stores/a"), "Gurgaon", "q")
+    b = to_site(place("c2", "Chain Two", "https://chain.example/stores/b"), "Delhi", "q")
+    assert company_key(a) == company_key(b) == "domain:chain.example"

@@ -30,6 +30,7 @@ HOSTING_PLATFORMS = {
     "wixsite.com", "weebly.com", "godaddysites.com", "webflow.io", "netlify.app", "vercel.app",
     "github.io", "carrd.co", "mystrikingly.com", "ueniweb.com", "wordpress.com", "jimdosite.com",
     "myshopify.com", "dotpe.in", "mydukaan.io", "site123.me", "webnode.page",
+    "grexa.site", "zohosites.in", "zohosites.com", "yolasite.com", "square.site",
 }
 NAME_STOPWORDS = {
     "the", "and", "pvt", "ltd", "private", "limited", "india", "store", "shop", "centre", "center",
@@ -109,13 +110,17 @@ def company_key(site: Site, operator_domains: set[str] = frozenset()) -> str:
     per phone number, because each centre has its own operator.
     """
     d = domain_of(site.website)
-    generic = bool(d) and any(d == g or d.endswith("." + g) for g in GENERIC_DOMAINS)
+    host = host_of(site.website) if site.website else ""
+    # Check the full host too: sites.google.com reduces to google.com, which is not generic by itself.
+    generic = bool(d) and any(x == g or x.endswith("." + g) for g in GENERIC_DOMAINS for x in (d, host))
     if d and not generic:
-        if d in HOSTING_PLATFORMS:
-            return f"host:{host_of(site.website)}"
         if d in operator_domains:
             ph = phone_key(site.phone)
             return f"operator:{d}:{ph or site.place_id}"
+        # Website builders and any other own subdomain (shop1.platform.site): one business per host.
+        # Splitting a chain that uses per-store subdomains is harmless; merging strangers inflates scores.
+        if d in HOSTING_PLATFORMS or host != d:
+            return f"host:{host}"
         return f"domain:{d}"
     ph = phone_key(site.phone)
     return f"phone:{ph}" if ph else f"place:{site.place_id}"

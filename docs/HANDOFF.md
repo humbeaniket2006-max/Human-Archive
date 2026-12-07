@@ -35,7 +35,7 @@ Grading signals from the brief: they care most about the agent (someone else mus
 - 16 offline tests pass (fake API responses). Bandit clean.
 - NOT yet run against the live APIs. First live run is the real check. Things to confirm on that run:
   - Places API (New) Text Search field mask and pageToken work as written
-  - Groq model id in config (`llama-3.3-70b-versatile`) is served, and the free-tier daily token limit covers the run (cache resumes if not)
+  - Groq model id in config (`openai/gpt-oss-120b`; llama-3.3-70b-versatile was retired) is served, and the free-tier daily token limit covers the run (cache resumes if not)
   - DuckDuckGo search is not rate-limited at concurrency 2 (set TAVILY_API_KEY if it is)
 
 ## Setup and run

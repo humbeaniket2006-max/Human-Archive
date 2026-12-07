@@ -78,8 +78,7 @@ def cmd_discover(args) -> None:
     print(f"\nStats: {stats}\nSaved to {run_dir}")
 
     if args.sheet_id or os.environ.get("SHEET_ID"):
-        url = output.push_sheet(ranked, args.sheet_id or os.environ["SHEET_ID"], f"{run_id}_discovered")
-        print(f"Sheet updated: {url}")
+        output.push_sheet_or_warn(ranked, args.sheet_id or os.environ["SHEET_ID"], f"{run_id}_discovered"[:90])
 
 
 def cmd_enrich(args) -> None:
@@ -122,8 +121,7 @@ def cmd_enrich(args) -> None:
     if stats.get("stopped"):  # partial output is saved above; exit non-zero and skip the Sheet push
         raise SystemExit(f"\nRun stopped early: {stats['stopped']}\nFix the cause and rerun enrich: finished companies are cached.")
     if args.sheet_id or os.environ.get("SHEET_ID"):
-        url = output.push_sheet(final, args.sheet_id or os.environ["SHEET_ID"], run_dir.name[:80] + "_final")
-        print(f"Sheet updated: {url}")
+        output.push_sheet_or_warn(final, args.sheet_id or os.environ["SHEET_ID"], run_dir.name[:80] + "_final")
 
 
 def cmd_send(args) -> None:
@@ -152,6 +150,14 @@ def cmd_send(args) -> None:
             outreach.record(Path(args.run), c, "linkedin_invite", recipient, res)
 
 
+def cmd_preflight(args) -> None:
+    from .preflight import run_preflight
+
+    if not run_preflight():
+        raise SystemExit("Preflight failed: fix the items marked MISSING or FAIL.")
+    print("Preflight OK")
+
+
 def main() -> None:
     load_env()
     p = argparse.ArgumentParser(prog="agent")
@@ -169,6 +175,8 @@ def main() -> None:
     e.add_argument("--top", type=int, default=None, help="research only the top N (quick test)")
     e.add_argument("--sheet-id", default=None)
     e.set_defaults(func=cmd_enrich)
+    pf = sub.add_parser("preflight", help="check env vars (names only) and ping each service once")
+    pf.set_defaults(func=cmd_preflight)
     s = sub.add_parser("send", help="Step 3: send the opening message to your TEST recipient only")
     s.add_argument("--industry", required=True)
     s.add_argument("--channel", choices=["linkedin", "email"], required=True)

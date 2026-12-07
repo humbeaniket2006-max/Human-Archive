@@ -3,7 +3,7 @@
 Configure with env vars (they override the industry YAML's llm section):
   LLM_API_KEY    key for the provider (not needed for local Ollama)
   LLM_BASE_URL   e.g. https://api.groq.com/openai/v1
-  LLM_MODEL      e.g. llama-3.3-70b-versatile
+  LLM_MODEL      e.g. openai/gpt-oss-120b
 The model only reads and extracts. It never searches and its text is never used as evidence.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ import time
 import requests
 
 DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
-DEFAULT_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_MODEL = "openai/gpt-oss-120b"
 MAX_BACKOFF_S = 60
 
 

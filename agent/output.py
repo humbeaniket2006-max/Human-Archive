@@ -67,3 +67,21 @@ def push_sheet(companies: list[Company], sheet_id: str, tab: str) -> str:
     rows = [SHEET_COLUMNS] + [to_row(i, c) for i, c in enumerate(companies, 1)]
     ws.update(values=rows, range_name="A1", value_input_option="RAW")
     return f"https://docs.google.com/spreadsheets/d/{sheet_id}"
+
+
+def push_sheet_or_warn(companies: list[Company], sheet_id: str, tab: str, log=print) -> str:
+    """Push to the Sheet; on failure print why and how to fix it instead of crashing a run whose files are saved."""
+    try:
+        url = push_sheet(companies, sheet_id, tab)
+        log(f"Sheet updated: {url} (tab {tab})")
+        return url
+    except Exception as e:
+        hint = ""
+        if type(e).__name__ == "PermissionError":
+            try:
+                email = json.loads(Path(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]).read_text())["client_email"]
+                hint = f": share the Sheet with {email} as Editor"
+            except Exception:
+                hint = ": share the Sheet with the service account's client_email as Editor"
+        log(f"Sheet push skipped ({type(e).__name__}{hint}). Local files are saved.")
+        return ""
