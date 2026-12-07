@@ -76,3 +76,9 @@ def test_branch_wording_singular_and_plural():
     assert "3 branches stated" in why_line(c)
     c.score_parts.pop("branches_stated")
     assert "1 site on Maps" in why_line(c)
+
+
+def test_worker_estimate_wording_singular():
+    c = co("e", "Shop", SUBS[0])
+    score_company(c, CFG)
+    assert "x 1 site found" in c.workers.evidence and "site(s)" not in c.workers.evidence

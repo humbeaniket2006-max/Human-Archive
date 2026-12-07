@@ -131,6 +131,11 @@ def cmd_enrich(args) -> None:
     companies = output.load_json(run_dir / "discovered.json")
     if args.top:
         cfg.setdefault("llm", {})["enrich_top"] = args.top
+    if getattr(args, "cached_only", False):  # use only companies already researched (no new API calls)
+        from .enrich import cache_path
+
+        companies = [c for c in companies if cache_path(run_dir, c.key).exists()]
+        cfg.setdefault("llm", {})["enrich_top"] = len(companies)
     t0 = time.time()
     print(f"Researching top {cfg.get('llm', {}).get('enrich_top', 80)} of {len(companies)} companies")
     researched, stats = enrich_all(companies, cfg, run_dir)
@@ -346,6 +351,7 @@ def main() -> None:
     e.add_argument("--industry", required=True)
     e.add_argument("--run", required=True, help="run folder from the discover step, e.g. data/runs/<run_id>")
     e.add_argument("--top", type=int, default=None, help="research only the top N (quick test)")
+    e.add_argument("--cached-only", action="store_true", help="use only companies already researched in this run")
     e.add_argument("--sheet-id", default=None)
     e.set_defaults(func=cmd_enrich)
     cl = sub.add_parser("clean", help="clean an existing run with the current rules and re-rank it (no API calls)")

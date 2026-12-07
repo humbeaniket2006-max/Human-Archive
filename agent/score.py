@@ -24,7 +24,7 @@ def estimate_workers(c: Company, cfg: dict) -> Sourced:
     per_site = cfg.get("workers_per_site_default", {}).get(c.sub_type, 4)
     n = per_site * max(c.n_sites, 1)
     return Sourced(n, "config: workers_per_site_default", "estimate",
-                   f"{per_site} per site x {c.n_sites} site(s) found on Google Maps")
+                   f"{per_site} per site x {c.n_sites} {'site' if c.n_sites == 1 else 'sites'} found on Google Maps")
 
 
 BRAND_NOTE = "brand-named, authorisation unverified"
