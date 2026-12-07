@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Human Archive BD agent</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <div class="brand">Human Archive <span>BD agent</span></div>
+  <div id="who" class="muted"></div>
+  <button id="logout" class="ghost hidden">Sign out</button>
+</header>
+
+<section id="login" class="card narrow">
+  <h2>Sign in</h2>
+  <p class="muted">Paste the ADMIN_TOKEN from the Render dashboard (service, Environment). It is kept in this tab only.</p>
+  <form id="login-form">
+    <input id="token" type="password" placeholder="ADMIN_TOKEN" autocomplete="current-password" required>
+    <button type="submit">Sign in</button>
+  </form>
+  <p id="login-err" class="err"></p>
+</section>
+
+<main id="app" class="hidden">
+  <ol class="steps">
+    <li><b>1 Discover</b><span>Google Places, grouped into companies, ranked</span></li>
+    <li><b>2 Enrich</b><span>Research, find and verify a decision-maker (two domains)</span></li>
+    <li><b>3 Draft</b><span>Opening email and LinkedIn note from verified fields</span></li>
+    <li><b>4 Send</b><span>Test recipients only; follow-ups day 3 and day 7</span></li>
+  </ol>
+
+  <div class="grid">
+    <section class="card">
+      <div class="row-head"><h2>Runs</h2><button id="refresh" class="ghost">Refresh</button></div>
+      <p id="storage" class="muted small"></p>
+      <ul id="runs" class="runs"></ul>
+    </section>
+
+    <section class="card">
+      <h2>Start a job</h2>
+      <form id="job-form">
+        <label>Command
+          <select id="cmd">
+            <option value="discover">discover</option>
+            <option value="enrich">enrich</option>
+            <option value="draft">draft</option>
+            <option value="send">send (test recipients)</option>
+            <option value="followup">followup</option>
+            <option value="mark-replied">mark-replied</option>
+            <option value="sheet">sheet</option>
+            <option value="preflight">preflight</option>
+          </select>
+        </label>
+        <div id="fields"></div>
+        <button type="submit">Run</button>
+        <p id="job-err" class="err"></p>
+      </form>
+    </section>
+  </div>
+
+  <section class="card">
+    <div class="row-head"><h2>Job log</h2><span id="job-status" class="pill"></span></div>
+    <pre id="log" class="log">No job started yet.</pre>
+  </section>
+
+  <section class="card">
+    <div class="row-head">
+      <h2 id="rows-title">Results</h2>
+      <div id="downloads" class="downloads"></div>
+    </div>
+    <p id="rows-summary" class="muted small">Pick a run to see its companies.</p>
+    <div class="table-wrap"><table id="rows"></table></div>
+  </section>
+
+  <section class="card">
+    <h2>Outreach state</h2>
+    <div class="table-wrap"><table id="outreach"></table></div>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

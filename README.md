@@ -26,7 +26,8 @@ agent/                  the package
   verify.py             two-source verification gate (plain code, not the model)
   output.py             JSON, CSV and Google Sheet output
   schema.py             row schema with provenance on every field
-  web.py                HTTP front end for hosting (Render)
+  web.py                HTTP API and dashboard for hosting (Render)
+  static/               dashboard page (HTML, CSS, JS)
   store.py              run folders in Supabase Storage (survive Render restarts)
   outreach.py           step 3: messages, follow-up schedule, stop rules
   brevo.py / unipile.py email (Brevo) and LinkedIn (Unipile v2) clients
@@ -139,16 +140,18 @@ Every route except `/healthz` needs `Authorization: Bearer $ADMIN_TOKEN`.
 ```bash
 URL=https://<your-service>.onrender.com
 curl $URL/healthz
-curl -H "Authorization: Bearer $ADMIN_TOKEN" $URL/                      # industries, runs, jobs
+curl -H "Authorization: Bearer $ADMIN_TOKEN" $URL/api/runs              # industries, runs, jobs
 curl -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
   -d '{"cmd":"discover","industry":"repair_servicing.yaml","city":"delhi_ncr","max_queries":3}' $URL/jobs
 curl -H "Authorization: Bearer $ADMIN_TOKEN" $URL/jobs/<job_id>          # status and log
 curl -H "Authorization: Bearer $ADMIN_TOKEN" -O $URL/runs/<run_id>/final.csv
 ```
 
-A browser cannot send the token, so opening `/` in a browser shows "Unauthorized". Use curl.
+Dashboard: open `$URL/` in a browser and paste `ADMIN_TOKEN` (kept in that tab only). It lists runs, shows the
+companies and drafts, the outreach state, starts jobs and shows their live log. The page itself holds no data; it
+calls the API below with the token.
 
-Jobs (`POST /jobs`, JSON body; `run` is a run id from `/`):
+Jobs (`POST /jobs`, JSON body; `run` is a run id from `/api/runs`):
 
 | cmd | fields |
 |---|---|

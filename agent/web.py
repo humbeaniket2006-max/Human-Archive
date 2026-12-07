@@ -2,7 +2,8 @@
 
   gunicorn agent.web:app --bind 0.0.0.0:$PORT --workers 1 --threads 4
 
-Every route except /healthz needs `Authorization: Bearer <ADMIN_TOKEN>`: run data holds contact details.
+The dashboard page (/ and /static/) is public and holds no data: it asks for the token and calls the API.
+Every other route except /healthz needs `Authorization: Bearer <ADMIN_TOKEN>`: run data holds contact details.
 Jobs run the same CLI (`python -m agent.run ...`) in a subprocess, one at a time, with validated arguments only.
 Keep one gunicorn worker: job state lives in this process.
 With SUPABASE_URL and SUPABASE_SECRET_KEY set, run folders live in Supabase Storage (see agent/store.py):
@@ -12,6 +13,7 @@ Sends go only to EMAIL_TEST_RECIPIENT / LINKEDIN_TEST_RECIPIENT from the server'
 from __future__ import annotations
 
 import hmac
+import json
 import os
 import re
 import subprocess
@@ -22,8 +24,11 @@ from collections import deque
 from datetime import datetime, timezone
 
 from flask import Flask, Response, abort, jsonify, request, send_file
+from werkzeug.exceptions import HTTPException
 
+from .output import to_row
 from .run import ROOT, load_env, runs_dir
+from .schema import SHEET_COLUMNS, Company
 from .store import Store
 
 load_env()
@@ -175,12 +180,52 @@ def _public(job: dict) -> dict:
     return {k: (list(v) if k == "log" else v) for k, v in job.items()}
 
 
+@app.errorhandler(HTTPException)
+def http_error(e: HTTPException):
+    return jsonify(error=e.description, status=e.code), e.code
+
+
+@app.after_request
+def security_headers(resp):
+    resp.headers.setdefault("Content-Security-Policy",
+                            "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'")
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    return resp
+
+
 @app.get("/healthz")
 def healthz():
     return jsonify(ok=True)
 
 
 @app.get("/")
+def dashboard():
+    return app.send_static_file("index.html")
+
+
+def _read_run_file(run_id: str, name: str) -> bytes | None:
+    f = _run_path(run_id) / name
+    if f.is_file():
+        return f.read_bytes()
+    store = Store.from_env()
+    return store.get(f"{run_id}/{name}") if store else None
+
+
+@app.get("/api/runs/<run_id>/rows")
+def rows(run_id: str):
+    """The run's companies as Sheet rows: final.json if it exists, else discovered.json."""
+    _require_token()
+    for name in ("final.json", "discovered.json"):
+        data = _read_run_file(run_id, name)
+        if data is not None:
+            companies = [Company.from_dict(d) for d in json.loads(data)]
+            return jsonify(source=name, columns=SHEET_COLUMNS,
+                           rows=[to_row(i, c) for i, c in enumerate(companies, 1)])
+    abort(404, "no final.json or discovered.json in this run yet")
+
+
+@app.get("/api/runs")
 def index():
     _require_token()
     base = runs_dir()
@@ -207,8 +252,7 @@ def download(run_id: str, name: str):
     f = _run_path(run_id) / name
     if f.is_file():
         return send_file(f, as_attachment=name.endswith(".csv"))
-    store = Store.from_env()
-    data = store.get(f"{run_id}/{name}") if store else None
+    data = _read_run_file(run_id, name)
     if data is None:
         abort(404)
     mime = "text/csv" if name.endswith(".csv") else "application/json"

@@ -27,19 +27,20 @@ def test_healthz_is_public(client):
 
 
 def test_everything_else_needs_the_token(client):
-    assert client.get("/").status_code == 401
-    assert client.get("/", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert client.get("/api/runs").status_code == 401
+    assert client.get("/api/runs", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert client.get("/api/runs/run_a/rows").status_code == 401
     assert client.post("/jobs", json={"cmd": "discover"}).status_code == 401
     assert client.get("/runs/run_a/final.csv").status_code == 401
 
 
 def test_no_admin_token_disables_access(client, monkeypatch):
     monkeypatch.delenv("ADMIN_TOKEN")
-    assert client.get("/", headers=AUTH).status_code == 503
+    assert client.get("/api/runs", headers=AUTH).status_code == 503
 
 
 def test_index_and_download(client):
-    r = client.get("/", headers=AUTH).get_json()
+    r = client.get("/api/runs", headers=AUTH).get_json()
     assert r["runs"] == [{"id": "run_a", "files": ["final.csv"]}]
     assert "repair_servicing.yaml" in r["industries"]
     assert client.get("/runs/run_a/final.csv", headers=AUTH).status_code == 200
@@ -130,7 +131,7 @@ def test_runs_and_downloads_come_from_supabase(client, monkeypatch, tmp_path):
     monkeypatch.setenv("SUPABASE_URL", "https://proj.supabase.co")
     monkeypatch.setenv("SUPABASE_SECRET_KEY", "sb_secret_test")
     monkeypatch.setattr(store.requests, "request", fake.request)
-    r = client.get("/", headers=AUTH).get_json()
+    r = client.get("/api/runs", headers=AUTH).get_json()
     assert r["storage"] == "supabase"
     assert {"id": "run_cloud", "files": ["final.csv"]} in r["runs"]
     d = client.get("/runs/run_cloud/final.csv", headers=AUTH)
@@ -140,3 +141,25 @@ def test_runs_and_downloads_come_from_supabase(client, monkeypatch, tmp_path):
     # a job on a storage-only run is accepted (the CLI pulls it)
     monkeypatch.setenv("EMAIL_TEST_RECIPIENT", "me@example.com")
     assert client.post("/jobs", headers=AUTH, json={"cmd": "sheet", "run": "run_cloud", "tab": "t"}).status_code == 202
+
+
+def test_dashboard_page_is_public_and_holds_no_data(client):
+    r = client.get("/")
+    assert r.status_code == 200 and b"ADMIN_TOKEN" in r.data and b"run_a" not in r.data
+    assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]
+    assert client.get("/static/app.js").status_code == 200
+
+
+def test_errors_are_json(client):
+    r = client.post("/jobs", headers=AUTH, json={"cmd": "rm"})
+    assert r.status_code == 400 and "cmd must be one of" in r.get_json()["error"]
+
+
+def test_rows_endpoint_returns_sheet_rows(client, tmp_path):
+    from agent.schema import Company, Sourced
+
+    c = Company(key="phone:1", name=Sourced("Shop A"), sub_type="repair", city="delhi_ncr")
+    (tmp_path / "run_a" / "final.json").write_text(__import__("json").dumps([c.to_dict()]))
+    d = client.get("/api/runs/run_a/rows", headers=AUTH).get_json()
+    assert d["source"] == "final.json" and d["rows"][0][1] == "Shop A" and d["columns"][1] == "Company name"
+    assert client.get("/api/runs/missing/rows", headers=AUTH).status_code == 404
