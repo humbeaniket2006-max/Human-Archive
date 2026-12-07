@@ -133,3 +133,16 @@ llm:
   price_per_1k_searches: 0
 
 final_count: 50
+
+# Phase 02: outreach. Filled only from verified structured fields: {greeting} is the verified contact's
+# first name (else "there"), {company} the business name from Google Places (falls back to "your team"
+# if the note would go over the limit). Website text never goes into a message.
+outreach:
+  linkedin_note_limit: 200     # 200 works on any LinkedIn account; set 300 if the sending account has Premium
+  linkedin_note: >-
+    Hi {greeting}, I'm with Human Archive (YC-backed): we record first-person video of skilled hand work to
+    train robots. Could we visit {company} for 1-2 days? Staff wear a small cap camera at normal work, you're
+    paid per recorded hour, each worker agrees first and faces are blurred. 10-min call?
+  linkedin_note_short: >-
+    Hi {greeting}, Human Archive (YC-backed) films skilled hand work to train robots. 1-2 day visit, small
+    cap camera, paid per recorded hour. Each worker agrees; faces blurred. 10-min call?

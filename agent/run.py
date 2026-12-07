@@ -126,6 +126,32 @@ def cmd_enrich(args) -> None:
         print(f"Sheet updated: {url}")
 
 
+def cmd_send(args) -> None:
+    """Send the opening message. Every send goes to --test-recipient, which must match .env; never to a business."""
+    from . import outreach
+
+    cfg = yaml.safe_load(Path(args.industry).read_text())
+    if args.channel != "linkedin":
+        raise SystemExit("Only --channel linkedin is built so far; email (Brevo) comes next.")
+    recipient = outreach.check_test_recipient(args.test_recipient, "LINKEDIN_TEST_RECIPIENT")
+
+    companies = output.load_json(Path(args.run) / "final.json")[: args.limit] if args.run else [None]
+    for c in companies:
+        note = outreach.linkedin_note(cfg, c)
+        label = c.name.value if c else "(no run: generic note)"
+        print(f"\n{label}\nTo (test recipient): {recipient}\nNote ({len(note)} chars): {note}")
+        if args.dry_run:
+            continue
+        from .unipile import Unipile
+
+        li = Unipile()
+        user = li.resolve_user(recipient)
+        res = li.send_invitation(user["id"], note, int(cfg.get("outreach", {}).get("linkedin_note_limit", 300)))
+        print(f"Invitation sent to {user['display_name'] or user['public_identifier']}: {res}")
+        if args.run and c:
+            outreach.record(Path(args.run), c, "linkedin_invite", recipient, res)
+
+
 def main() -> None:
     load_env()
     p = argparse.ArgumentParser(prog="agent")
@@ -143,6 +169,15 @@ def main() -> None:
     e.add_argument("--top", type=int, default=None, help="research only the top N (quick test)")
     e.add_argument("--sheet-id", default=None)
     e.set_defaults(func=cmd_enrich)
+    s = sub.add_parser("send", help="Step 3: send the opening message to your TEST recipient only")
+    s.add_argument("--industry", required=True)
+    s.add_argument("--channel", choices=["linkedin", "email"], required=True)
+    s.add_argument("--test-recipient", required=True,
+                   help="your own LinkedIn profile URL or email; must match LINKEDIN_TEST_RECIPIENT / EMAIL_TEST_RECIPIENT")
+    s.add_argument("--run", default=None, help="run folder; notes are built from its final.json")
+    s.add_argument("--limit", type=int, default=1, help="how many companies' messages to send (default 1)")
+    s.add_argument("--dry-run", action="store_true", help="print the messages, send nothing")
+    s.set_defaults(func=cmd_send)
     args = p.parse_args()
     args.func(args)
 

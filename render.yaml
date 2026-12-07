@@ -48,7 +48,11 @@ services:
         sync: false
       - key: UNIPILE_API_KEY
         sync: false
-      - key: UNIPILE_DSN
-        sync: false
+      - key: UNIPILE_BASE_URL
+        value: https://api.unipile.com/v2
       - key: UNIPILE_ACCOUNT_ID
+        sync: false
+      - key: LINKEDIN_TEST_RECIPIENT
+        sync: false
+      - key: EMAIL_TEST_RECIPIENT
         sync: false
