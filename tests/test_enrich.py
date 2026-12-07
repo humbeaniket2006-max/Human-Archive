@@ -56,7 +56,7 @@ def test_parse_json_and_url_guard():
 
 
 def test_apply_verified_and_unverified(tmp_path):
-    good = {"facts": {"ownership": "owner_operated", "people": [{"name": "Arjun Testwala", "title": "Founder",
+    good = {"facts": {"ownership": "owner_operated", "ownership_source": "https://testfix.example/about", "people": [{"name": "Arjun Testwala", "title": "Founder",
                       "linkedin_url": "https://www.linkedin.com/in/arjun-testwala", "source_urls": []}]},
             "evidence": [{"url": "https://testfix.example/about", "text": "Founded by Arjun Testwala", "kind": "fetched_page"},
                          {"url": "https://www.linkedin.com/in/arjun-testwala", "text": "Arjun Testwala - Founder - TestFix", "kind": "search_result"}],
@@ -201,3 +201,137 @@ def test_redirect_to_private_blocked(monkeypatch):
     monkeypatch.setattr(fm, "is_public_url", lambda u: not u.startswith("http://127."))
     monkeypatch.setattr(fm.requests, "get", lambda *a, **k: R())
     assert fm.fetch("https://public.example/") is None
+
+
+# --- review fixes (7 Dec) ---
+
+def test_llm_base_url_env_overrides_config(monkeypatch):
+    import agent.llm as lm
+
+    monkeypatch.setenv("LLM_BASE_URL", "http://localhost:11434/v1")
+    monkeypatch.setenv("LLM_MODEL", "llama3.1")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    llm = lm.LLM(CFG["llm"]["model"], CFG["llm"]["base_url"])  # what enrich_all passes from the YAML
+    assert llm.base_url == "http://localhost:11434/v1" and llm.model == "llama3.1"
+
+
+def test_llm_no_sleep_after_last_attempt_and_backoff_capped(monkeypatch):
+    import pytest
+    import agent.llm as lm
+
+    class R:
+        status_code, headers, text = 429, {}, "rate limited"
+
+    sleeps = []
+    monkeypatch.setattr(lm.requests, "post", lambda *a, **k: R())
+    monkeypatch.setattr(lm.time, "sleep", sleeps.append)
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    with pytest.raises(RuntimeError):
+        lm.LLM("m", "https://api.groq.com/openai/v1", api_key="k").complete("s", "p")
+    assert len(sleeps) == 5 and max(sleeps) <= lm.MAX_BACKOFF_S
+    assert lm.retry_wait("7", 0) == 7 and lm.retry_wait("9999", 0) == 60 and lm.retry_wait("soon", 1) == 8
+
+
+class FailingSearcher(FakeSearcher):
+    fail = "all"
+
+    def search(self, query, n=8):
+        from agent.search import SearchFailed
+        self.calls += 1
+        if self.fail == "all" or (self.fail == "first" and self.calls == 1):
+            raise SearchFailed("rate limited")
+        return []
+
+
+def test_failed_search_is_not_cached(tmp_path, monkeypatch):
+    for fail in ("all", "first"):
+        monkeypatch.setattr(enrich, "LLM", FakeLLM)
+        monkeypatch.setattr(enrich, "Searcher", type("S", (FailingSearcher,), {"fail": fail}))
+        monkeypatch.setattr(enrich, "fetch_site", lambda url: [])
+        done, stats = enrich.enrich_all([company()], CFG, tmp_path / fail, log=lambda *_: None)
+        assert not list((tmp_path / fail / "cache").glob("*.json")), fail
+    assert done[0].status != "excluded"
+
+
+def test_empty_model_answer_is_not_cached(tmp_path, monkeypatch):
+    run_offline(tmp_path, monkeypatch, "sorry, I cannot help")
+    assert not list((tmp_path / "cache").glob("*.json"))
+    run_offline(tmp_path, monkeypatch, FakeLLM.answer)
+    assert len(list((tmp_path / "cache").glob("*.json"))) == 1
+
+
+def test_search_config_error_stops_the_run(tmp_path, monkeypatch):
+    import pytest
+    from agent.search import SearchConfigError
+
+    class BadKey(FakeSearcher):
+        def search(self, query, n=8):
+            raise SearchConfigError("Tavily 401")
+
+    monkeypatch.setattr(enrich, "LLM", FakeLLM)
+    monkeypatch.setattr(enrich, "Searcher", BadKey)
+    monkeypatch.setattr(enrich, "fetch_site", lambda url: [])
+    with pytest.raises(SearchConfigError):
+        enrich.enrich_all([company(), company()], CFG, tmp_path, log=lambda *_: None)
+
+
+def test_ownership_needs_a_retrieved_source():
+    ev = [{"url": "https://testfix.example/about", "text": "TestFix is a franchise", "kind": "fetched_page"}]
+    c = company()
+    enrich.apply(c, {"facts": {"ownership": "franchise", "ownership_source": "https://made-up.example/about"},
+                     "evidence": ev, "pages": []}, CFG)
+    assert c.score_parts["ownership"] == "unknown" and c.score_parts["ownership_source"] is None
+    c2 = company()
+    enrich.apply(c2, {"facts": {"ownership": "franchise", "ownership_source": "https://testfix.example/about"},
+                      "evidence": ev, "pages": []}, CFG)
+    assert c2.score_parts["ownership"] == "franchise"
+
+
+def test_malformed_fields_skip_the_field_not_the_company():
+    ev = [{"url": "https://testfix.example/about", "text": "Founded by Arjun Testwala", "kind": "fetched_page"},
+          {"url": "https://news.example/a", "text": "TestFix founder Arjun Testwala", "kind": "search_result"}]
+    facts = {"ownership": {"type": "franchise"}, "ownership_source": ["x"],
+             "people": [{"name": ["Bad", "Name"], "title": 5},
+                        {"name": "Arjun Testwala", "title": {"t": 1}, "linkedin_url": 7}]}
+    c = company()
+    enrich.apply(c, {"facts": facts, "evidence": ev, "pages": []}, CFG)
+    assert c.status == "verified" and c.contact.value["name"] == "Arjun Testwala"
+    assert c.contact.value["title"] == "" and c.score_parts["ownership"] == "unknown"
+
+
+def test_brand_executive_is_not_an_authorised_centres_contact():
+    s = Site("p9", "Samsung Service Centre - Sector 29", "Sector 29, Gurgaon", "Gurgaon", "https://maps.google.com/?cid=9",
+             phone="098100 11111", website="https://www.samsung.com/in/support/", reviews=200, lat=28.46, lng=77.03)
+    c = Company(key="operator:samsung.com:9810011111", name=Sourced(s.name, s.maps_url, "places_api"),
+                sub_type="mobile and electronics repair", city="Delhi NCR", sites=[s],
+                website=Sourced(s.website, s.maps_url, "places_api"))
+    ev = [{"url": "https://www.samsung.com/in/about-us/leadership/", "text": "Ravi Brandexec, President, Samsung India", "kind": "search_result"},
+          {"url": "https://news.example/samsung", "text": "Samsung India head Ravi Brandexec said in Sector 29", "kind": "search_result"}]
+    enrich.apply(c, {"facts": {"people": [{"name": "Ravi Brandexec", "title": "President"}]}, "evidence": ev,
+                     "pages": [{"url": "https://www.samsung.com/in/contact/", "emails": ["support@samsung.com"]}]}, CFG)
+    assert c.status != "verified" and c.contact.value["name"] == ""
+    assert c.contact.value["email"] == ""                       # brand inbox is not the outlet's
+
+
+def test_operator_site_not_fetched(tmp_path, monkeypatch):
+    s = Site("p9", "Samsung Service Centre - Sector 29", "addr", "Gurgaon", "https://maps.google.com/?cid=9",
+             website="https://www.samsung.com/in/support/", reviews=200, lat=28.46, lng=77.03)
+    c = Company(key="operator:samsung.com:x", name=Sourced(s.name, s.maps_url, "places_api"),
+                sub_type="mobile and electronics repair", city="Delhi NCR", sites=[s],
+                website=Sourced(s.website, s.maps_url, "places_api"))
+    fetched = []
+    monkeypatch.setattr(enrich, "LLM", FakeLLM)
+    monkeypatch.setattr(enrich, "Searcher", FakeSearcher)
+    monkeypatch.setattr(enrich, "fetch_site", lambda url: fetched.append(url) or [])
+    enrich.enrich_all([c], CFG, tmp_path, log=lambda *_: None)
+    assert fetched == []
+
+
+def test_json_true_is_not_a_count():
+    ev = [{"url": "https://testfix.example/about", "text": "x", "kind": "fetched_page"}]
+    c = company()
+    enrich.apply(c, {"facts": {"hands_on_staff": True, "staff_source": "https://testfix.example/about",
+                               "branches_in_city": True, "branches_source": "https://testfix.example/about"},
+                     "evidence": ev, "pages": []}, CFG)
+    assert c.workers.method != "llm_search" and "branches_stated" not in c.score_parts
+    assert enrich.as_count(12) == 12 and enrich.as_count(0) is None and enrich.as_count("12") is None

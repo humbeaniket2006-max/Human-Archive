@@ -39,18 +39,30 @@ def source_id(url: str) -> str:
     return d
 
 
-def company_tokens(company_name: str) -> list[str]:
-    stop = {"pvt", "ltd", "private", "limited", "india", "the", "and", "services", "service", "repair", "centre", "center"}
-    return [t for t in norm(company_name).split() if t not in stop and len(t) > 2]
+COMPANY_STOP = {
+    "pvt", "ltd", "private", "limited", "india", "the", "and", "services", "service", "repair", "centre", "center",
+    "authorised", "authorized", "official", "store", "shop", "care",
+    # address words in Maps names ("... - Sector 29") are not part of a company's identity
+    "sector", "road", "nagar", "market", "phase", "block", "near", "opp", "main", "plaza", "mall",
+    "delhi", "new", "gurgaon", "gurugram", "noida", "faridabad", "ghaziabad", "ncr",
+}
 
 
-def check_person(name: str, evidence: list[dict], company_name: str = "", company_domain: str = "") -> dict:
+def company_tokens(company_name: str, ignore: str = "") -> list[str]:
+    """Distinctive words of a company name. `ignore` drops brand words (e.g. "samsung" for an authorised
+    centre on samsung.com), so a brand executive named next to the brand does not count for the outlet."""
+    ign = norm(ignore).replace(" ", "")
+    return [t for t in norm(company_name).split()
+            if t not in COMPANY_STOP and len(t) > 2 and not (ign and t in ign)]
+
+
+def check_person(name: str, evidence: list[dict], company_name: str = "", company_domain: str = "", ignore: str = "") -> dict:
     """evidence: [{"url","text","kind"}] gathered by the agent (fetched pages, search results, citations).
 
     On the company's own site the name alone is enough. Anywhere else the same text must also
     mention the company, so a different person with the same name (common in India) does not count.
     """
-    ctoks = company_tokens(company_name)
+    ctoks = company_tokens(company_name, ignore)
 
     def counts(e: dict) -> bool:
         text = e.get("text", "")

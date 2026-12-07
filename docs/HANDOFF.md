@@ -31,18 +31,18 @@ Grading signals from the brief: they care most about the agent (someone else mus
 ## Status
 
 - Phase 00 done: config, provenance schema, Google Places (New) discovery, grouping listings into companies (by website domain or phone, never by name alone; website-builder subdomains kept separate; OEM domains split per operator), scoring, CSV and Sheets output with formula-injection escaping, retries, raw results saved per query.
-- Phase 01 done: safe page fetcher (public addresses only, every redirect hop checked), Claude research with web search tool, two-source verification gate, ownership-aware re-ranking, final 50, per-company cache.
+- Phase 01 done: safe page fetcher (public addresses only, every redirect hop checked), web search in code (Tavily, else DuckDuckGo) plus extraction by an open model on Groq, two-source verification gate, ownership-aware re-ranking, final 50, per-company cache.
 - 16 offline tests pass (fake API responses). Bandit clean.
 - NOT yet run against the live APIs. First live run is the real check. Things to confirm on that run:
   - Places API (New) Text Search field mask and pageToken work as written
-  - model id in config (`claude-sonnet-5-5`) exists on the account
-  - web search tool type `web_search_20250305` is still accepted; if not, use the version the API error names
+  - Groq model id in config (`llama-3.3-70b-versatile`) is served, and the free-tier daily token limit covers the run (cache resumes if not)
+  - DuckDuckGo search is not rate-limited at concurrency 2 (set TAVILY_API_KEY if it is)
 
 ## Setup and run
 
 ```bash
-pip install -r requirements.txt
-cp .env.example .env   # fill GOOGLE_PLACES_API_KEY, ANTHROPIC_API_KEY (SHEET_ID + service account optional)
+pip install -r requirements-dev.txt
+cp .env.example .env   # fill GOOGLE_PLACES_API_KEY, LLM_API_KEY (Groq); TAVILY_API_KEY, SHEET_ID + service account optional
 python -m pytest -q
 python -m agent.run discover --industry industries/repair_servicing.yaml --city delhi_ncr --max-queries 3
 python -m agent.run discover --industry industries/repair_servicing.yaml --city delhi_ncr

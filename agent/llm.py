@@ -18,12 +18,23 @@ import requests
 
 DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
 DEFAULT_MODEL = "llama-3.3-70b-versatile"
+MAX_BACKOFF_S = 60
+
+
+def retry_wait(retry_after: str | None, attempt: int) -> float:
+    """Free tiers rate-limit often: honour Retry-After when given, else back off exponentially. Capped."""
+    try:
+        if retry_after is not None:
+            return min(max(float(retry_after), 0.0), MAX_BACKOFF_S)
+    except ValueError:
+        pass
+    return min(2 ** (attempt + 2), MAX_BACKOFF_S)
 
 
 class LLM:
     def __init__(self, model: str | None = None, base_url: str | None = None, api_key: str | None = None,
                  json_mode: bool = True):
-        self.base_url = (base_url or os.environ.get("LLM_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+        self.base_url = (os.environ.get("LLM_BASE_URL") or base_url or DEFAULT_BASE_URL).rstrip("/")
         self.model = os.environ.get("LLM_MODEL") or model or DEFAULT_MODEL
         self.api_key = api_key or os.environ.get("LLM_API_KEY", "")
         local = self.base_url.startswith(("http://localhost", "http://127.0.0.1"))
@@ -47,16 +58,19 @@ class LLM:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
         r = None
-        for i in range(6):
+        attempts = 6
+        for i in range(attempts):
+            last = i == attempts - 1
             try:
                 r = requests.post(f"{self.base_url}/chat/completions", json=body, headers=headers, timeout=120)
             except requests.RequestException:
-                time.sleep(2 ** (i + 1))
+                r = None
+                if not last:
+                    time.sleep(min(2 ** (i + 1), MAX_BACKOFF_S))
                 continue
             if r.status_code == 429 or r.status_code >= 500:
-                # free tiers rate-limit often; honour Retry-After when given
-                wait = r.headers.get("retry-after")
-                time.sleep(min(float(wait), 60) if wait and wait.replace(".", "", 1).isdigit() else 2 ** (i + 2))
+                if not last:  # no point sleeping after the final attempt
+                    time.sleep(retry_wait(r.headers.get("retry-after"), i))
                 continue
             break
         if r is None or r.status_code != 200:

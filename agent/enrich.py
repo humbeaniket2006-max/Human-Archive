@@ -11,7 +11,7 @@ from .fetch import fetch, fetch_site
 from .llm import LLM, parse_json
 from .schema import Company, Sourced
 from .score import OWNERSHIP_SPEED, score_company
-from .search import Searcher
+from .search import SearchConfigError, Searcher, SearchFailed
 from .verify import check_person, emails_on_pages, pick_email
 
 SYSTEM = """You read research material about Indian businesses for a B2B partnerships team and extract facts, each with the URL it came from.
@@ -75,6 +75,21 @@ def title_rank(title: str, titles: list[str]) -> int:
     return TITLE_RANK_DEFAULT
 
 
+def is_operator_site(c: Company, cfg: dict) -> bool:
+    return domain_of(c.website.value or "") in set(cfg.get("operator_domains", []))
+
+
+def as_str(v) -> str:
+    return v.strip() if isinstance(v, str) else ""
+
+
+def as_count(v) -> int | None:
+    """A positive whole number from model output. JSON true/false are not counts."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+        return None
+    return int(v)
+
+
 def search_queries(c: Company, cfg: dict) -> list[str]:
     llm_cfg = cfg.get("llm", {})
     area = c.sites[0].area if c.sites else c.city
@@ -99,16 +114,26 @@ def research(c: Company, cfg: dict, llm: LLM, searcher: Searcher, run_dir: Path)
         return json.loads(cp.read_text())
 
     website = c.website.value or ""
-    pages = fetch_site(website) if website else []
+    # An authorised centre listed on a brand site (samsung.com, ...) is run by a separate operator:
+    # the brand site says nothing about who runs this outlet, so it is not fetched.
+    pages = fetch_site(website) if website and not is_operator_site(c, cfg) else []
     site_text = " ".join(p["text"] for p in pages)[:4000]
 
     # Search in code; dedupe by URL. These results are evidence the verifier can check.
-    results, seen = [], set()
-    for q in search_queries(c, cfg):
-        for r in searcher.search(q):
+    results, seen, failed = [], set(), 0
+    queries = search_queries(c, cfg)
+    for q in queries:
+        try:
+            rows = searcher.search(q)
+        except SearchFailed:
+            failed += 1
+            continue
+        for r in rows:
             if r["url"] not in seen:
                 seen.add(r["url"])
                 results.append(r)
+    if queries and failed == len(queries):
+        raise SearchFailed(f"all {failed} searches failed; not cached, rerun enrich to retry")
 
     prompt = PROMPT.format(
         name=c.name.value, sub_type=c.sub_type, city=c.city, n_sites=c.n_sites,
@@ -120,6 +145,7 @@ def research(c: Company, cfg: dict, llm: LLM, searcher: Searcher, run_dir: Path)
     facts = parse_json(llm.complete(SYSTEM, prompt))
     if not isinstance(facts, dict):
         facts = {}
+    complete = bool(facts) and failed == 0
     facts["people"] = [x for x in (facts.get("people") or []) if isinstance(x, dict)] if isinstance(facts.get("people"), list) else []
 
     evidence = ([{"url": p["url"], "text": p["text"], "kind": "fetched_page"} for p in pages]
@@ -137,15 +163,21 @@ def research(c: Company, cfg: dict, llm: LLM, searcher: Searcher, run_dir: Path)
                     extra.append(pg)
                     evidence.append({"url": pg["url"], "text": pg["text"], "kind": "fetched_page"})
 
-    out = {"facts": facts, "evidence": evidence, "pages": [{"url": p["url"], "emails": p["emails"]} for p in pages + extra]}
-    cp.write_text(json.dumps(out, ensure_ascii=False))
+    out = {"facts": facts, "evidence": evidence, "pages": [{"url": p["url"], "emails": p["emails"]} for p in pages + extra],
+           "complete": complete}
+    # Cache only complete research. A failed search or unreadable model answer is retried on the next run.
+    if complete:
+        cp.write_text(json.dumps(out, ensure_ascii=False))
     return out
 
 
 def apply(c: Company, r: dict, cfg: dict) -> None:
     facts, evidence = r["facts"], r["evidence"]
     titles = cfg.get("decision_maker_titles", [])
-    domain = domain_of(c.website.value or "")
+    operator = is_operator_site(c, cfg)
+    # On a brand site, names and emails belong to the brand, not to this outlet's operator.
+    domain = "" if operator else domain_of(c.website.value or "")
+    brand = domain_of(c.website.value or "").split(".")[0] if operator else ""
 
     if facts.get("still_operating") is False:
         c.status, c.status_reason = "excluded", "research says the business is no longer operating"
@@ -154,15 +186,16 @@ def apply(c: Company, r: dict, cfg: dict) -> None:
     # people: verified first, then by title
     checked = []
     for p in (facts.get("people") or [])[:3]:
-        name = (p.get("name") or "").strip()
+        name = as_str(p.get("name"))
         if not name:
             continue
-        v = check_person(name, evidence, c.name.value, domain)
-        li = p.get("linkedin_url") if isinstance(p.get("linkedin_url"), str) and "linkedin.com/in/" in p.get("linkedin_url", "") else ""
+        v = check_person(name, evidence, c.name.value, domain, ignore=brand)
+        li = as_str(p.get("linkedin_url"))
+        li = li if "linkedin.com/in/" in li else ""
         # only keep a LinkedIn URL that the search tool actually returned
         if li and not any(e["url"].split("?")[0].rstrip("/") == li.split("?")[0].rstrip("/") for e in evidence):
             li = ""
-        checked.append({"name": name, "title": p.get("title") or "", "linkedin": li, **v})
+        checked.append({"name": name, "title": as_str(p.get("title")), "linkedin": li, **v})
     checked.sort(key=lambda x: (not x["verified"], title_rank(x["title"], titles)))
 
     emails = emails_on_pages(r["pages"], domain)
@@ -199,18 +232,21 @@ def apply(c: Company, r: dict, cfg: dict) -> None:
                                        "general business contact", bool(em or phone))
 
     ev_urls = {e["url"] for e in evidence}
-    staff, src = facts.get("hands_on_staff"), facts.get("staff_source")
-    if isinstance(staff, (int, float)) and staff > 0 and src in ev_urls:
-        c.workers = Sourced(int(staff), src, "llm_search", f"stated on {src}")
+    staff, src = as_count(facts.get("hands_on_staff")), as_str(facts.get("staff_source"))
+    if staff and src in ev_urls:
+        c.workers = Sourced(staff, src, "llm_search", f"stated on {src}")
 
     tasks = next((st["tasks"] for st in cfg["sub_types"] if st["name"] == c.sub_type), [])
     c.tasks = Sourced(tasks, "config: sub_types.tasks", "config", "typical tasks for this sub-type; confirm on the call")
 
-    own = facts.get("ownership") if facts.get("ownership") in OWNERSHIP_SPEED else "unknown"
+    # Ownership changes the score, so it needs a source the agent retrieved, like staff and branches.
+    own, own_src = as_str(facts.get("ownership")), as_str(facts.get("ownership_source"))
+    if own not in OWNERSHIP_SPEED or own_src not in ev_urls:
+        own, own_src = "unknown", None
     score_company(c, cfg, own)
-    c.score_parts["ownership_source"] = facts.get("ownership_source")
-    b = facts.get("branches_in_city")
-    if isinstance(b, int) and facts.get("branches_source") in ev_urls:
+    c.score_parts["ownership_source"] = own_src
+    b = as_count(facts.get("branches_in_city"))
+    if b and as_str(facts.get("branches_source")) in ev_urls:
         c.score_parts["branches_stated"] = b
 
     c.why = why_line(c)
@@ -257,6 +293,9 @@ def enrich_all(companies: list[Company], cfg: dict, run_dir: Path, log=print) ->
             c = futs[f]
             try:
                 apply(c, f.result(), cfg)
+            except SearchConfigError:  # bad key or missing package: every company would fail, so stop now
+                ex.shutdown(wait=False, cancel_futures=True)
+                raise
             except Exception as e:  # one company failing must not stop the run
                 errors += 1
                 c.status, c.status_reason = "unverified", f"research failed: {type(e).__name__}: {str(e)[:120]}"
