@@ -77,8 +77,13 @@ def ping_unipile() -> str:
 def ping_sheets() -> str:
     import gspread
 
+    from .output import google_reason
+
     gc = gspread.service_account(filename=os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"])
-    sh = gc.open_by_key(os.environ["SHEET_ID"])
+    try:
+        sh = gc.open_by_key(os.environ["SHEET_ID"])
+    except Exception as e:
+        raise RuntimeError(google_reason(e) or f"{type(e).__name__}: share the Sheet with the service account as Editor") from e
     return f"opened sheet {sh.title!r} ({len(sh.worksheets())} tabs)"
 
 

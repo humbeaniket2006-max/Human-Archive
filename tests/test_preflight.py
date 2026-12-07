@@ -88,3 +88,31 @@ def test_sheet_failure_warns_instead_of_crashing(monkeypatch, tmp_path):
     lines = []
     assert output.push_sheet_or_warn([], "sheet-id", "tab", log=lines.append) == ""
     assert "share the Sheet with bot@proj.iam.gserviceaccount.com" in lines[0]
+
+
+def test_sheet_warning_shows_googles_reason(monkeypatch, tmp_path):
+    from agent import output
+
+    class GResp:
+        text = ""
+
+        def json(self):
+            return {"error": {"code": 403, "status": "PERMISSION_DENIED",
+                              "message": "Google Sheets API has not been used in project 123 before or it is disabled."}}
+
+    class APIError(Exception):
+        response = GResp()
+
+    def disabled(*a, **k):
+        try:
+            raise APIError()
+        except APIError as inner:
+            raise PermissionError() from inner
+
+    sa = tmp_path / "sa.json"
+    sa.write_text('{"client_email": "bot@proj.iam.gserviceaccount.com"}')
+    monkeypatch.setenv("GOOGLE_SERVICE_ACCOUNT_JSON", str(sa))
+    monkeypatch.setattr(output, "push_sheet", disabled)
+    lines = []
+    output.push_sheet_or_warn([], "id", "tab", log=lines.append)
+    assert "Sheets API has not been used" in lines[0] and "share the Sheet" not in lines[0]

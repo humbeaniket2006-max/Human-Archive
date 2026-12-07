@@ -69,6 +69,19 @@ def push_sheet(companies: list[Company], sheet_id: str, tab: str) -> str:
     return f"https://docs.google.com/spreadsheets/d/{sheet_id}"
 
 
+def google_reason(e: Exception) -> str:
+    """Google's own error message, which gspread hides inside PermissionError (e.g. 'Sheets API disabled')."""
+    for x in (e, e.__cause__, e.__context__):
+        resp = getattr(x, "response", None)
+        if resp is not None:
+            try:
+                err = resp.json().get("error", {})
+                return f"{err.get('code', '')} {err.get('status', '')}: {err.get('message', '')}".strip()[:400]
+            except Exception:
+                return str(getattr(resp, "text", ""))[:400]
+    return ""
+
+
 def push_sheet_or_warn(companies: list[Company], sheet_id: str, tab: str, log=print) -> str:
     """Push to the Sheet; on failure print why and how to fix it instead of crashing a run whose files are saved."""
     try:
@@ -77,7 +90,10 @@ def push_sheet_or_warn(companies: list[Company], sheet_id: str, tab: str, log=pr
         return url
     except Exception as e:
         hint = ""
-        if type(e).__name__ == "PermissionError":
+        reason = google_reason(e)
+        if reason and ("has not been used" in reason or "disabled" in reason):
+            hint = f": {reason}"
+        elif type(e).__name__ == "PermissionError":
             try:
                 email = json.loads(Path(os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]).read_text())["client_email"]
                 hint = f": share the Sheet with {email} as Editor"
