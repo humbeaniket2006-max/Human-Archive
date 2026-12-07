@@ -230,6 +230,14 @@ def cmd_mark_replied(args) -> None:
     print(f"Marked {args.company!r} as replied ({key}); its follow-ups are stopped.")
 
 
+def cmd_preflight(args) -> None:
+    from .preflight import run_preflight
+
+    if not run_preflight():
+        raise SystemExit("Preflight failed: fix the items marked MISSING or FAIL.")
+    print("Preflight OK")
+
+
 def main() -> None:
     load_env()
     p = argparse.ArgumentParser(prog="agent")
