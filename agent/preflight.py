@@ -16,7 +16,7 @@ REQUIRED = [
     "UNIPILE_API_KEY", "UNIPILE_BASE_URL", "UNIPILE_ACCOUNT_ID",
     "EMAIL_TEST_RECIPIENT", "LINKEDIN_TEST_RECIPIENT",
 ]
-OPTIONAL = ["TAVILY_API_KEY"]
+OPTIONAL = ["TAVILY_API_KEY", "SUPABASE_URL", "SUPABASE_SECRET_KEY", "SUPABASE_BUCKET"]
 
 
 def env_report() -> list[tuple[str, str]]:
@@ -87,8 +87,18 @@ def ping_sheets() -> str:
     return f"opened sheet {sh.title!r} ({len(sh.worksheets())} tabs)"
 
 
+def ping_supabase() -> str:
+    from .store import Store
+
+    store = Store.from_env()
+    if not store:
+        return "not configured: run folders stay on local disk"
+    store.ensure_bucket()
+    return f"bucket {store.bucket!r} ready, {len(store.list_runs())} runs stored"
+
+
 PINGS = [("Google Places", ping_places), ("LLM (Groq)", ping_llm), ("Brevo", ping_brevo),
-         ("Unipile v2", ping_unipile), ("Google Sheets", ping_sheets)]
+         ("Unipile v2", ping_unipile), ("Google Sheets", ping_sheets), ("Supabase", ping_supabase)]
 
 
 def run_preflight(pings=PINGS, log=print) -> bool:

@@ -4,9 +4,10 @@
 # Free plan limits to know:
 # - The service sleeps after 15 minutes without HTTP traffic; a running job stops if it sleeps.
 #   Use --max-queries / --top for runs on Render, or run the full pipeline locally.
-# - The disk is wiped on every deploy and restart: download final.csv / run_log.json after a run,
-#   or push results to the Google Sheet (SHEET_ID).
-# - Cron jobs and background workers are paid on Render, so follow-ups are triggered through the web service.
+# - The disk is wiped on every deploy and restart, so run folders are kept in Supabase Storage
+#   (SUPABASE_URL, SUPABASE_SECRET_KEY): every job pulls its run folder first and saves it after.
+# - Cron jobs and background workers are paid on Render, so the daily follow-up is triggered by
+#   .github/workflows/followup.yml calling POST /jobs.
 services:
   - type: web
     name: ha-bd-agent
@@ -56,3 +57,9 @@ services:
         sync: false
       - key: EMAIL_TEST_RECIPIENT
         sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: SUPABASE_BUCKET
+        value: ha-bd-runs

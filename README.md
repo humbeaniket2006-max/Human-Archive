@@ -27,6 +27,9 @@ agent/                  the package
   output.py             JSON, CSV and Google Sheet output
   schema.py             row schema with provenance on every field
   web.py                HTTP front end for hosting (Render)
+  store.py              run folders in Supabase Storage (survive Render restarts)
+  outreach.py           step 3: messages, follow-up schedule, stop rules
+  brevo.py / unipile.py email (Brevo) and LinkedIn (Unipile v2) clients
 industries/             one YAML per industry; no industry-specific code
 tests/                  offline tests with fake API clients
 docs/HANDOFF.md         spec, decisions and phase plan
@@ -143,9 +146,35 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" $URL/jobs/<job_id>          # statu
 curl -H "Authorization: Bearer $ADMIN_TOKEN" -O $URL/runs/<run_id>/final.csv
 ```
 
+A browser cannot send the token, so opening `/` in a browser shows "Unauthorized". Use curl.
+
+Jobs (`POST /jobs`, JSON body; `run` is a run id from `/`):
+
+| cmd | fields |
+|---|---|
+| discover | industry, city, max_queries |
+| enrich | industry, run, top |
+| draft | industry, run |
+| send | industry, channel (email, linkedin, both), run, limit (1 to 5), today, dry_run |
+| followup | industry, run, today, dry_run |
+| mark-replied | run, company |
+| sheet | run, tab |
+| preflight | none |
+
+`send` and `followup` always use `EMAIL_TEST_RECIPIENT` / `LINKEDIN_TEST_RECIPIENT` from Render's env. Recipients in
+the request are ignored.
+
+Storage: with `SUPABASE_URL` and `SUPABASE_SECRET_KEY` set, run folders are kept in a private Supabase Storage bucket
+(`SUPABASE_BUCKET`, default `ha-bd-runs`, created on first use). Every command pulls its run folder before it starts
+and saves changed files after it ends, also when it fails, so the enrich cache and outreach state survive restarts.
+Use a secret key (`sb_secret_...`, Project Settings > API Keys); it bypasses row-level security, so keep it server-side.
+
+Daily follow-ups: `.github/workflows/followup.yml` calls the `followup` job at 10:00 IST. Set the repository secret
+`ADMIN_TOKEN` and the variable `FOLLOWUP_RUN` (a run id). A manual run defaults to a dry run.
+
 Free plan limits: the service sleeps after 15 minutes without traffic (a running job stops), and the disk is wiped on
-each deploy or restart. Keep runs on Render small (`max_queries`, `top`), download results or push them to the Sheet,
-and run the full pipeline locally. Set `DATA_DIR` to change where run folders are written.
+each deploy or restart (Supabase Storage covers that). Jobs run in the request process, so keep-alive below matters
+for long enrich runs. Set `DATA_DIR` to change where run folders are written locally.
 
 Keep-alive: `.github/workflows/keep-alive.yml` pings `/healthz` every 10 minutes so the free instance does not sleep
 mid-job. Set a repository variable `RENDER_URL` if the service URL differs from `https://ha-bd-agent.onrender.com`.

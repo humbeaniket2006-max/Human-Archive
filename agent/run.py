@@ -46,6 +46,7 @@ def cmd_discover(args) -> None:
     run_id = f"{safe(cfg['slug'])}_{safe(args.city)}_{datetime.now():%Y%m%d_%H%M%S}"
     run_dir = runs_dir() / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
+    args.run = str(run_dir)  # so main() pushes the new run folder to storage
     t0 = time.time()
 
     if args.from_cache:
@@ -243,6 +244,44 @@ def cmd_sheet(args) -> None:
     print(f"{len(rows)} rows from {src.name} written to tab {args.tab!r}")
 
 
+def resolve_run(run: str) -> Path:
+    """--run takes a folder path or a bare run id (looked up in runs_dir())."""
+    p = Path(run)
+    if p.is_dir() or len(p.parts) > 1:
+        return p
+    return runs_dir() / run
+
+
+def synced(args):
+    """Pull the run folder from Supabase Storage before a command and push changes after (if configured)."""
+    from contextlib import contextmanager
+
+    from .store import Store
+
+    @contextmanager
+    def ctx():
+        store = Store.from_env()
+        before, run_dir = {}, None
+        if store and getattr(args, "run", None):
+            run_dir = resolve_run(args.run)
+            if not store.run_exists(run_dir.name):
+                if not run_dir.is_dir():
+                    raise SystemExit(f"Run {run_dir.name!r} not found locally or in Supabase Storage.")
+            else:
+                before = store.pull(run_dir.name, run_dir)
+                print(f"Pulled {len(before)} files of {run_dir.name} from Supabase Storage")
+        try:
+            yield
+        finally:
+            if store and getattr(args, "run", None):
+                run_dir = resolve_run(args.run)
+                if run_dir.is_dir():
+                    store.ensure_bucket()
+                    n = store.push(run_dir, before)
+                    print(f"Saved {n} changed files of {run_dir.name} to Supabase Storage")
+    return ctx()
+
+
 def cmd_preflight(args) -> None:
     from .preflight import run_preflight
 
@@ -304,7 +343,10 @@ def main() -> None:
     m.add_argument("--company", required=True, help="company name as in the sheet, or its key")
     m.set_defaults(func=cmd_mark_replied)
     args = p.parse_args()
-    args.func(args)
+    if getattr(args, "run", None):
+        args.run = str(resolve_run(args.run))
+    with synced(args):
+        args.func(args)
 
 
 if __name__ == "__main__":

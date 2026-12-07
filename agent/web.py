@@ -5,6 +5,9 @@
 Every route except /healthz needs `Authorization: Bearer <ADMIN_TOKEN>`: run data holds contact details.
 Jobs run the same CLI (`python -m agent.run ...`) in a subprocess, one at a time, with validated arguments only.
 Keep one gunicorn worker: job state lives in this process.
+With SUPABASE_URL and SUPABASE_SECRET_KEY set, run folders live in Supabase Storage (see agent/store.py):
+the index lists them, downloads read them, and every job pulls and pushes its run folder.
+Sends go only to EMAIL_TEST_RECIPIENT / LINKEDIN_TEST_RECIPIENT from the server's env, never to an address in the request.
 """
 from __future__ import annotations
 
@@ -18,9 +21,10 @@ import uuid
 from collections import deque
 from datetime import datetime, timezone
 
-from flask import Flask, abort, jsonify, request, send_file
+from flask import Flask, Response, abort, jsonify, request, send_file
 
 from .run import ROOT, load_env, runs_dir
+from .store import Store
 
 load_env()
 app = Flask(__name__)
@@ -28,6 +32,8 @@ app = Flask(__name__)
 INDUSTRIES = ROOT / "industries"
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
 SAFE_YAML = re.compile(r"^[a-z0-9_]{1,60}\.yaml$")
+SAFE_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+SAFE_TEXT = re.compile(r"^[^\x00-\x1f\x7f]{1,120}$")  # company names: printable, no control characters
 DOWNLOADS = {"discovered.csv", "final.csv", "final.json", "run_log.json", "outreach_state.json"}
 
 _jobs: dict[str, dict] = {}
@@ -44,12 +50,28 @@ def _require_token() -> None:
 
 
 def _run_path(run_id: str):
-    if not SAFE_ID.match(run_id or ""):
+    if not isinstance(run_id, str) or not SAFE_ID.match(run_id):
         abort(400, "bad run id")
     p = runs_dir() / run_id
     if not p.is_dir():
-        abort(404, "run not found")
+        store = Store.from_env()
+        if not (store and store.run_exists(run_id)):
+            abort(404, "run not found")
     return p
+
+
+def _flag(body: dict, key: str) -> bool:
+    v = body.get(key, False)
+    if not isinstance(v, bool):
+        abort(400, f"{key} must be true or false")
+    return v
+
+
+def _str_arg(body: dict, key: str, pattern: re.Pattern, what: str) -> str:
+    v = body.get(key, "")
+    if not isinstance(v, str) or not pattern.match(v):
+        abort(400, f"bad {what}")
+    return v
 
 
 def _industry_arg(name: str) -> str:
@@ -86,7 +108,51 @@ def build_command(body: dict) -> list[str]:
         if top:
             args += ["--top", str(top)]
         return args
-    abort(400, "cmd must be one of: discover, enrich")
+    if cmd == "draft":
+        return ["draft", "--industry", _industry_arg(body.get("industry", "")), "--run", str(_run_path(body.get("run", "")))]
+    if cmd == "send":
+        channel = body.get("channel")
+        if channel not in ("email", "linkedin", "both"):
+            abort(400, "channel must be email, linkedin or both")
+        args = ["send", "--industry", _industry_arg(body.get("industry", "")), "--channel", channel]
+        email, linkedin = os.environ.get("EMAIL_TEST_RECIPIENT", ""), os.environ.get("LINKEDIN_TEST_RECIPIENT", "")
+        if channel in ("email", "both") and not email:
+            abort(400, "EMAIL_TEST_RECIPIENT is not set on the server")
+        if channel in ("linkedin", "both") and not linkedin:
+            abort(400, "LINKEDIN_TEST_RECIPIENT is not set on the server")
+        if channel == "both":
+            args += ["--test-email", email, "--test-linkedin", linkedin]
+        else:
+            args += ["--test-recipient", email if channel == "email" else linkedin]
+        if body.get("run"):
+            args += ["--run", str(_run_path(body["run"]))]
+        limit = _int_arg(body, "limit", 1, 5)
+        if limit:
+            args += ["--limit", str(limit)]
+        if body.get("today"):
+            args += ["--today", _str_arg(body, "today", SAFE_DATE, "today (YYYY-MM-DD)")]
+        if _flag(body, "dry_run"):
+            args.append("--dry-run")
+        return args
+    if cmd == "followup":
+        email = os.environ.get("EMAIL_TEST_RECIPIENT", "")
+        if not email:
+            abort(400, "EMAIL_TEST_RECIPIENT is not set on the server")
+        args = ["followup", "--industry", _industry_arg(body.get("industry", "")),
+                "--run", str(_run_path(body.get("run", ""))), "--test-recipient", email]
+        if body.get("today"):
+            args += ["--today", _str_arg(body, "today", SAFE_DATE, "today (YYYY-MM-DD)")]
+        if _flag(body, "dry_run"):
+            args.append("--dry-run")
+        return args
+    if cmd == "mark-replied":
+        return ["mark-replied", "--run", str(_run_path(body.get("run", ""))),
+                "--company=" + _str_arg(body, "company", SAFE_TEXT, "company")]  # '=' form: a leading '-' stays a value
+    if cmd == "sheet":
+        return ["sheet", "--run", str(_run_path(body.get("run", ""))), "--tab=" + _str_arg(body, "tab", SAFE_ID, "tab")]
+    if cmd == "preflight":
+        return ["preflight"]
+    abort(400, "cmd must be one of: discover, enrich, draft, send, followup, mark-replied, sheet, preflight")
 
 
 def _start(args: list[str]) -> dict:
@@ -118,10 +184,17 @@ def healthz():
 def index():
     _require_token()
     base = runs_dir()
-    runs = sorted((p for p in base.iterdir() if p.is_dir()), reverse=True) if base.is_dir() else []
+    local = {p.name: sorted(f.name for f in p.iterdir() if f.name in DOWNLOADS)
+             for p in (base.iterdir() if base.is_dir() else []) if p.is_dir()}
+    runs = dict(local)
+    store = Store.from_env()
+    if store:
+        for rid in store.list_runs():
+            runs[rid] = sorted(set(local.get(rid, [])) | {e["name"] for e in store.list(rid) if e["name"] in DOWNLOADS})
     return jsonify(
         industries=sorted(p.name for p in INDUSTRIES.glob("*.yaml")),
-        runs=[{"id": p.name, "files": sorted(f.name for f in p.iterdir() if f.name in DOWNLOADS)} for p in runs],
+        storage="supabase" if store else "local disk (wiped on restart)",
+        runs=[{"id": rid, "files": files} for rid, files in sorted(runs.items(), reverse=True)],
         jobs=[{k: j[k] for k in ("id", "status", "started", "args")} for j in _jobs.values()],
     )
 
@@ -132,9 +205,15 @@ def download(run_id: str, name: str):
     if name not in DOWNLOADS:
         abort(404)
     f = _run_path(run_id) / name
-    if not f.is_file():
+    if f.is_file():
+        return send_file(f, as_attachment=name.endswith(".csv"))
+    store = Store.from_env()
+    data = store.get(f"{run_id}/{name}") if store else None
+    if data is None:
         abort(404)
-    return send_file(f, as_attachment=name.endswith(".csv"))
+    mime = "text/csv" if name.endswith(".csv") else "application/json"
+    headers = {"Content-Disposition": f"attachment; filename={name}"} if name.endswith(".csv") else {}
+    return Response(data, mimetype=mime, headers=headers)
 
 
 @app.post("/jobs")

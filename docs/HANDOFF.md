@@ -26,6 +26,7 @@ Grading signals from the brief: they care most about the agent (someone else mus
 - WhatsApp only after a prospect replies (Meta requires opt-in). No cold calls by the agent.
 - Research runs on free APIs (7 Dec): web search in code (Tavily, else DuckDuckGo), then an open model on Groq's free tier extracts facts through an OpenAI-compatible API. Replaces the Claude web search tool. Search results the agent retrieved are the verifier's evidence.
 - Email via Brevo transactional API (not Gmail); bounces and unsubscribes from Brevo events stop follow-ups; `mark-replied` stops a sequence by hand.
+- Everything runs on Render's free web service (7 Dec). Run folders persist in a private Supabase Storage bucket (`agent/store.py`): each command pulls its run first and saves changes after. Render cron is paid, so a GitHub Actions workflow triggers the daily follow-up via `POST /jobs`. Web sends use only the test recipients in Render's env.
 - Writing rules for all text: no em-dashes, no filler, no pitch framing.
 
 ## Status
