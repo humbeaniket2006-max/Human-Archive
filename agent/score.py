@@ -35,12 +35,17 @@ def websites(c: Company) -> set[str]:
     return {domain_of(u) for u in [c.website.value or ""] + [s.website for s in c.sites] if u}
 
 
-def brand_named_unverified(c: Company, cfg: dict) -> bool:
-    """Name imitates a brand service centre ("Oppo Service Center") and no site is on an authorised operator domain."""
+def brand_words(cfg: dict) -> str:
     brands = cfg.get("brand_service_names", [])
-    if not brands:
+    return r"\b(?:" + "|".join(re.escape(b) for b in brands) + r")\b" if brands else r"(?!x)x"
+
+
+def brand_named_unverified(c: Company, cfg: dict) -> bool:
+    """Name imitates a brand's own service ("Oppo Service Center", "Apple Repairing Centre", "Self Apple Care")
+    and no site is on an authorised operator domain."""
+    if not cfg.get("brand_service_names"):
         return False
-    pat = r"\b(" + "|".join(re.escape(b) for b in brands) + r")\b.*\bservice\s*cent(re|er)\b"
+    pat = brand_words(cfg) + r".{0,40}?\b(?:service|repair(?:ing)?\s+cent(?:re|er)|care)\b"
     names = [c.name.value or ""] + [s.name for s in c.sites]
     if not any(re.search(pat, n, re.I) for n in names):
         return False

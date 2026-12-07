@@ -67,9 +67,7 @@ def cmd_discover(args) -> None:
     for c in companies:
         score_company(c, cfg)
         add_brand_note(c)
-    disc = cfg.get("discovery", {})
-    ranked = rank(companies, keep=disc.get("keep_top", 120), quota=disc.get("per_sub_type_quota", 0),
-                  sub_types=[st["name"] for st in cfg["sub_types"]])
+    ranked = clean_and_rank(companies, cfg, run_dir)
 
     output.save_json(ranked, run_dir / "discovered.json")
     output.save_csv(ranked, run_dir / "discovered.csv")
@@ -83,6 +81,46 @@ def cmd_discover(args) -> None:
 
     if args.sheet_id or os.environ.get("SHEET_ID"):
         output.push_sheet_or_warn(ranked, args.sheet_id or os.environ["SHEET_ID"], f"{run_id}_discovered"[:90])
+
+
+def clean_and_rank(companies, cfg: dict, run_dir: Path) -> list:
+    """Apply the cleaning rules (agent/clean.py), log removed rows, then rank with the per-sub-type quota."""
+    from .clean import clean, write_removed
+
+    kept, removed = clean(companies, cfg)
+    write_removed(removed, run_dir / "removed_rows.csv")
+    for c in kept:  # merged duplicates gained sites: rescore
+        score_company(c, cfg)
+        add_brand_note(c)
+    disc = cfg.get("discovery", {})
+    reasons = {}
+    for _, r in removed:
+        k = r.split(" (")[0].split(":")[0]
+        reasons[k] = reasons.get(k, 0) + 1
+    print(f"Cleaned: {len(removed)} rows removed {reasons}; {len(kept)} kept. See removed_rows.csv")
+    return rank(kept, keep=disc.get("keep_top", 120), quota=disc.get("per_sub_type_quota", 0),
+                sub_types=[st["name"] for st in cfg["sub_types"]])
+
+
+def cmd_clean(args) -> None:
+    """Clean an existing run's discovered.json with the current rules and re-rank it (no API calls)."""
+    cfg = yaml.safe_load(Path(args.industry).read_text())
+    run_dir = Path(args.run)
+    backup = run_dir / "discovered_before_clean.json"
+    if not backup.exists():
+        backup.write_text((run_dir / "discovered.json").read_text())
+    companies = output.load_json(backup)  # always clean from the original list
+    for c in companies:
+        c.status, c.status_reason = "discovered", ""
+        score_company(c, cfg)
+        add_brand_note(c)
+    ranked = clean_and_rank(companies, cfg, run_dir)
+    output.save_json(ranked, run_dir / "discovered.json")
+    output.save_csv(ranked, run_dir / "discovered.csv")
+    counts = {}
+    for c in ranked:
+        counts[c.sub_type] = counts.get(c.sub_type, 0) + 1
+    print(f"{len(ranked)} companies after cleaning, by sub-type: {counts}\nSaved discovered.json in {run_dir}")
 
 
 def cmd_enrich(args) -> None:
@@ -310,6 +348,10 @@ def main() -> None:
     e.add_argument("--top", type=int, default=None, help="research only the top N (quick test)")
     e.add_argument("--sheet-id", default=None)
     e.set_defaults(func=cmd_enrich)
+    cl = sub.add_parser("clean", help="clean an existing run with the current rules and re-rank it (no API calls)")
+    cl.add_argument("--industry", required=True)
+    cl.add_argument("--run", required=True)
+    cl.set_defaults(func=cmd_clean)
     sh = sub.add_parser("sheet", help="push a run's final rows to a named Google Sheet tab")
     sh.add_argument("--run", required=True)
     sh.add_argument("--tab", required=True, help="tab name, created if missing, replaced if present")

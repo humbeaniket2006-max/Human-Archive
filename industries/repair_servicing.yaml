@@ -53,7 +53,7 @@ exclude_names: ["urban company", "urbanclap", "pronto", "snabbit",
 # Listings named like a brand service centre ("Oppo Service Center") rank below independent shops and are
 # marked "brand-named, authorisation unverified", unless a site is on an operator_domains website.
 brand_service_names: ["Apple", "Motorola", "OnePlus", "One Plus", "Oppo", "Pixel", "Tecno",
-                      "Samsung", "Vivo", "Realme", "Xiaomi", "Redmi", "Mi"]
+                      "Samsung", "Vivo", "Realme", "Xiaomi", "Redmi", "Mi", "Nothing", "Infinix"]
 
 # Decision-maker titles, best first. Owner-operated sites decide fastest.
 decision_maker_titles:
