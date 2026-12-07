@@ -199,6 +199,11 @@ def healthz():
     return jsonify(ok=True)
 
 
+@app.get("/favicon.ico")
+def favicon():
+    return app.send_static_file("favicon.svg")
+
+
 @app.get("/")
 def dashboard():
     return app.send_static_file("index.html")

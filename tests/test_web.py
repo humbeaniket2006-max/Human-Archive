@@ -148,6 +148,8 @@ def test_dashboard_page_is_public_and_holds_no_data(client):
     assert r.status_code == 200 and b"ADMIN_TOKEN" in r.data and b"run_a" not in r.data
     assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]
     assert client.get("/static/app.js").status_code == 200
+    assert b"favicon.svg" in r.data
+    assert client.get("/favicon.ico").mimetype == "image/svg+xml"
 
 
 def test_errors_are_json(client):
