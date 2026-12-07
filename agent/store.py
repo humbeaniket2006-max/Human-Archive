@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import mimetypes
 import os
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -25,6 +26,7 @@ import requests
 
 DEFAULT_BUCKET = "ha-bd-runs"
 PAGE = 1000
+RETRIES = 4
 
 
 class StoreError(RuntimeError):
@@ -43,11 +45,12 @@ def snapshot(run_dir: Path) -> dict[str, str]:
 
 
 class Store:
-    def __init__(self, url: str, key: str, bucket: str = DEFAULT_BUCKET, session=None):
+    def __init__(self, url: str, key: str, bucket: str = DEFAULT_BUCKET, session=None, sleep=time.sleep):
         self.base = url.rstrip("/") + "/storage/v1"
         self.key = key
         self.bucket = bucket
         self.http = session or requests
+        self._sleep = sleep
         self.calls = 0
 
     @classmethod
@@ -65,8 +68,15 @@ class Store:
         return {**h, **(extra or {})}
 
     def _req(self, method: str, path: str, ok=(200,), **kw):
-        r = self.http.request(method, f"{self.base}/{path}", headers=self._headers(kw.pop("headers", None)),
-                              timeout=60, **kw)
+        headers = self._headers(kw.pop("headers", None))
+        for attempt in range(RETRIES):
+            try:
+                r = self.http.request(method, f"{self.base}/{path}", headers=headers, timeout=60, **kw)
+                break
+            except requests.exceptions.ConnectionError:  # includes TLS drops on a flaky network
+                if attempt == RETRIES - 1:
+                    raise
+                self._sleep(2 * (attempt + 1))
         self.calls += 1
         if r.status_code not in ok:
             raise StoreError(f"Supabase Storage {method} {path.split('/')[0]} {r.status_code}: {r.text[:300]}")

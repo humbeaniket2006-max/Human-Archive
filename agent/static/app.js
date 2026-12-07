@@ -292,6 +292,7 @@ const STATUS_BADGE = { running: "warn", done: "ok", failed: "bad" };
 
 async function follow(id) {
   state.job = id;
+  const known = new Set(state.runs.map((r) => r.id));
   $("run-btn").disabled = true;
   while (state.job === id) {
     let j;
@@ -306,7 +307,9 @@ async function follow(id) {
     if (j.status !== "running") {
       state.job = null;
       await loadIndex();
-      if (state.run) await selectRun(state.run);
+      const created = state.runs.find((r) => !known.has(r.id));  // e.g. discover made a new run: show it
+      if (created) await selectRun(created.id);
+      else if (state.run) await selectRun(state.run);
       else if (state.runs.length) await selectRun(state.runs[0].id);
       break;
     }

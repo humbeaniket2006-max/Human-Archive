@@ -152,3 +152,21 @@ def test_cli_unknown_run_is_refused(fake, tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["agent", "mark-replied", "--run", "nope", "--company", "X"])
     with pytest.raises(SystemExit, match="not found"):
         run.main()
+
+
+def test_connection_drops_are_retried_then_raised():
+    import requests as rq
+
+    class Flaky:
+        def __init__(self, fails):
+            self.fails, self.n = fails, 0
+        def request(self, *a, **k):
+            self.n += 1
+            if self.n <= self.fails:
+                raise rq.exceptions.SSLError("EOF occurred in violation of protocol")
+            return Resp(200, js=[])
+    ok = Flaky(2)
+    assert Store("https://p.supabase.co", "sb_secret_x", session=ok, sleep=lambda s: None).list("x") == []
+    assert ok.n == 3
+    with pytest.raises(rq.exceptions.ConnectionError):
+        Store("https://p.supabase.co", "sb_secret_x", session=Flaky(9), sleep=lambda s: None).list("x")
