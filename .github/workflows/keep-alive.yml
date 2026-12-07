@@ -1,0 +1,25 @@
+# Keeps the Render free web service awake: it sleeps after 15 minutes without traffic,
+# and a job running on it stops when it sleeps. Pings /healthz (public, returns {"ok": true}) every 10 minutes.
+# GitHub may delay scheduled runs by a few minutes, and pauses schedules after 60 days without repo activity.
+# Override the URL with a repository variable RENDER_URL (Settings > Secrets and variables > Actions > Variables).
+name: Keep Render awake
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping health endpoint
+        env:
+          URL: ${{ vars.RENDER_URL || 'https://ha-bd-agent.onrender.com' }}
+        run: |
+          curl -fsS --retry 3 --retry-delay 15 --retry-all-errors --max-time 90 "$URL/healthz"
+          echo

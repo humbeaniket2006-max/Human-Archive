@@ -146,3 +146,7 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" -O $URL/runs/<run_id>/final.csv
 Free plan limits: the service sleeps after 15 minutes without traffic (a running job stops), and the disk is wiped on
 each deploy or restart. Keep runs on Render small (`max_queries`, `top`), download results or push them to the Sheet,
 and run the full pipeline locally. Set `DATA_DIR` to change where run folders are written.
+
+Keep-alive: `.github/workflows/keep-alive.yml` pings `/healthz` every 10 minutes so the free instance does not sleep
+mid-job. Set a repository variable `RENDER_URL` if the service URL differs from `https://ha-bd-agent.onrender.com`.
+One always-on free service uses about 744 of the 750 free instance hours a month.

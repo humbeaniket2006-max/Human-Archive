@@ -230,6 +230,19 @@ def cmd_mark_replied(args) -> None:
     print(f"Marked {args.company!r} as replied ({key}); its follow-ups are stopped.")
 
 
+def cmd_sheet(args) -> None:
+    """Push a run's final.json (or discovered.json) to a named tab of the Google Sheet."""
+    run_dir = Path(args.run)
+    src = run_dir / ("final.json" if (run_dir / "final.json").exists() else "discovered.json")
+    sheet_id = args.sheet_id or os.environ.get("SHEET_ID", "")
+    if not sheet_id:
+        raise SystemExit("SHEET_ID is not set (or pass --sheet-id).")
+    rows = output.load_json(src)
+    if not output.push_sheet_or_warn(rows, sheet_id, args.tab):
+        raise SystemExit("Sheet push failed; see the message above.")
+    print(f"{len(rows)} rows from {src.name} written to tab {args.tab!r}")
+
+
 def cmd_preflight(args) -> None:
     from .preflight import run_preflight
 
@@ -255,6 +268,11 @@ def main() -> None:
     e.add_argument("--top", type=int, default=None, help="research only the top N (quick test)")
     e.add_argument("--sheet-id", default=None)
     e.set_defaults(func=cmd_enrich)
+    sh = sub.add_parser("sheet", help="push a run's final rows to a named Google Sheet tab")
+    sh.add_argument("--run", required=True)
+    sh.add_argument("--tab", required=True, help="tab name, created if missing, replaced if present")
+    sh.add_argument("--sheet-id", default=None)
+    sh.set_defaults(func=cmd_sheet)
     pf = sub.add_parser("preflight", help="check env vars (names only) and ping each service once")
     pf.set_defaults(func=cmd_preflight)
     dr = sub.add_parser("draft", help="Step 3a: write and check the opening email and LinkedIn note per company")

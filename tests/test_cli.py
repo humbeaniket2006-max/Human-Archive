@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parent.parent
-COMMANDS = ["discover", "enrich", "preflight", "draft", "send", "followup", "mark-replied"]
+COMMANDS = ["discover", "enrich", "preflight", "draft", "send", "followup", "mark-replied", "sheet"]
 
 
 def run_cli(*args):
@@ -24,3 +24,15 @@ def test_top_level_help_lists_every_command():
 def test_each_command_help(cmd):
     r = run_cli(cmd, "--help")
     assert r.returncode == 0, r.stderr
+
+
+def test_sheet_command_pushes_final_rows(tmp_path, monkeypatch):
+    from agent import output, run
+    from agent.schema import Company, Sourced
+
+    output.save_json([Company(key="k", name=Sourced("Alpha Repair"), sub_type="x", city="Delhi NCR")], tmp_path / "final.json")
+    pushed = {}
+    monkeypatch.setattr(output, "push_sheet", lambda rows, sid, tab: pushed.update(n=len(rows), sid=sid, tab=tab) or "https://sheet")
+    monkeypatch.setenv("SHEET_ID", "sid-1")
+    run.cmd_sheet(type("A", (), {"run": str(tmp_path), "tab": "local_test", "sheet_id": None})())
+    assert pushed == {"n": 1, "sid": "sid-1", "tab": "local_test"}
